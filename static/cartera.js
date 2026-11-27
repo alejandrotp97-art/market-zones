@@ -168,6 +168,16 @@
     const rows = d.positions || [];
     card.hidden = rows.length === 0;
     if (!rows.length) return;
+    // La subcartera de futuros en una línea: lo que vale, lo que pusiste, lo que
+    // va y su ROI. Es la foto que la tabla obliga a sumar a mano.
+    const t = d.totals || {};
+    $("fut-sub").innerHTML = [
+      ["Valor actual", eur(t.value_eur)],
+      ["Margen puesto", eur(t.margin_eur)],
+      ["P&L abierto", `<span style="color:${(t.upl_eur || 0) >= 0 ? POS : NEG}">${signed(t.upl_eur, " €")}</span>`],
+      ["ROI", t.roi_pct == null ? "—" : `<span style="color:${t.roi_pct >= 0 ? POS : NEG}">${t.roi_pct >= 0 ? "+" : ""}${t.roi_pct}%</span>`],
+      ["Nocional", nat(t.notional_usd, "USD")],
+    ].map(([l, v]) => `<div class="et"><div class="et-l">${l}</div><div class="et-v" style="font-size:17px">${v}</div></div>`).join("");
     const pctCell = (x) => x == null ? "—"
       : `<span style="color:${x >= 0 ? POS : NEG}">${x >= 0 ? "+" : ""}${x}%</span>`;
     // Cuatro decimales sólo donde hacen falta: en 81.900 no dicen nada y
@@ -351,13 +361,22 @@
       + ` · ${sesiones(d)}`;
 
     const dd = d.drawdown || {};
+    // Los futuros entran en «Tengo» a su valor de hoy, pero su margen no está en
+    // «He puesto» ni su resultado en «He ganado»: decirlo evita restar una cifra
+    // de otra y leer una ganancia que no es. Si OKX no respondió, también se dice.
+    const ajuste = (d) => (d.futures_adjust || []).map((a) =>
+      ` · ${esc(a.ticker.split("-")[0])} del libro solo por lo libre en OKX (−${eur(a.minus_eur)}, ya es margen)`).join("");
+    const tengoSub = (d) => d.futures
+      ? `${d.n_positions} posiciones + ${d.futures.n} en futuros (${eur(d.futures.value_eur)}, fuera de «He puesto» y «He ganado»)${ajuste(d)}`
+      : d.futures_error ? `${d.n_positions} posiciones · ⚠ futuros sin leer, fuera del total`
+      : `${d.n_positions} posiciones abiertas`;
     const tile = (lbl, val, sub, color) => `<div class="et">
       <div class="et-l">${lbl}</div>
       <div class="et-v"${color ? ` style="color:${color}"` : ""}>${val}</div>
       <div class="et-s">${sub || ""}</div></div>`;
 
     box.innerHTML = `<div class="estado-grid">
-      ${tile("Tengo", eur(d.value), `${d.n_positions} posiciones abiertas`)}
+      ${tile("Tengo", eur(d.value), tengoSub(d))}
       ${tile("He puesto", eur(d.contributed), "aportado menos retirado")}
       ${tile("He ganado", signed(d.result, " €"),
              d.twr == null ? "" : `${pct(d.twr, 1)} desde el principio`,
@@ -907,7 +926,7 @@
       return;
     }
     const COL = { equity: "#3fae6b", bond: "#4a90d9", commodity: "#b0873f",
-                  cash: "#7c828e", crypto: "#8a63d2" };
+                  cash: "#7c828e", crypto: "#8a63d2", futures: "#cf5b3a" };
     leg.textContent = d.unclassified_pct ? `${d.unclassified_pct}% sin clasificar` : "";
     box.innerHTML = `
       <div class="ccy-bar">${d.rows.map((r) => `<span class="ccy-seg"

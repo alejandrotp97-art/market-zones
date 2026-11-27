@@ -602,7 +602,8 @@ def _fill(trade_id, side, sz, px, ts, inst="BTC-USD_UM_XPERP-310404", fee="-0.01
             "fee": fee, "feeCcy": "USDC", "ts": str(ts)}
 
 
-def _fake_posiciones(filas, cambio="0.9", fills=(), ct_val="0.0001"):
+def _fake_posiciones(filas, cambio="0.9", fills=(), ct_val="0.0001", libre_trading="1.5",
+                     libre_funding="0.5"):
     llamadas = []
 
     def get(path, headers):
@@ -617,6 +618,10 @@ def _fake_posiciones(filas, cambio="0.9", fills=(), ct_val="0.0001"):
         if path.startswith("/api/v5/public/instruments"):
             inst = path.split("instId=")[1]
             return {"code": "0", "data": [{"instId": inst, "ctVal": ct_val, "ctValCcy": "BTC"}]}
+        if path.startswith("/api/v5/account/balance"):
+            return {"code": "0", "data": [{"details": [{"ccy": "USDC", "cashBal": libre_trading}]}]}
+        if path.startswith("/api/v5/asset/balances"):
+            return {"code": "0", "data": [{"ccy": "USDC", "bal": libre_funding}]}
         raise AssertionError(f"ruta inesperada {path}")
     get.llamadas = llamadas
     return get
@@ -790,6 +795,123 @@ def test_endpoint_futuros_ignora_una_ejecucion_con_fecha_rota(cliente, monkeypat
     r = cliente.get("/api/cartera/futuros")
     assert r.status_code == 200
     assert [f["trade_id"] for f in r.get_json()["positions"][0]["fills"]] == ["1"]
+
+
+# ── los futuros en el total de la cartera ─────────────────────────────────
+
+def test_resumir_posiciones_da_los_totales_de_la_subcartera():
+    r = okx.resumir_posiciones([_pos(margin="100", upl="-20"), _pos(inst="ETH-X", margin="50", upl="5")],
+                               {"USDC": 0.9})
+    t = r["totals"]
+    assert t["n"] == 2
+    assert t["margin_eur"] == round(150 * 0.9, 2)
+    assert t["upl_eur"] == round(-15 * 0.9, 2)
+    assert t["value_eur"] == r["total_eur"] == round(135 * 0.9, 2)
+    assert t["roi_pct"] == -10.0
+    assert t["notional_usd"] == round(163.79 * 2, 2)
+
+
+def test_futuros_vivos_sin_claves_no_toca_la_red(monkeypatch):
+    def no_debe_llamarse(path, headers):
+        raise AssertionError("no debía consultar OKX sin configuración")
+
+    monkeypatch.setattr(okx, "http_get", no_debe_llamarse)
+    assert D._futuros_vivos() == (None, None)
+
+
+def test_futuros_vivos_guarda_en_cache_y_sobrevive_a_okx_caido(cliente, monkeypatch):
+    get = _fake_posiciones([_pos(margin="100", upl="-20")])
+    monkeypatch.setattr(okx, "http_get", get)
+    a, err = D._futuros_vivos()
+    assert a["value_eur"] == round(80 * 0.9, 2) and err is None
+    n = len(get.llamadas)
+    assert D._futuros_vivos() == (a, None) and len(get.llamadas) == n      # de la caché
+
+    D._FUT_CACHE.clear()
+    fallos = []
+
+    def falla(path, headers):
+        fallos.append(path)
+        raise KeyError("forma inesperada")          # no solo OkxError: cualquier fallo
+
+    monkeypatch.setattr(okx, "http_get", falla)
+    t, err = D._futuros_vivos()
+    assert t is None and "forma inesperada" in err
+    assert D._futuros_vivos() == (None, err) and len(fallos) == 1     # el fallo también se guarda
+
+
+def test_estado_suma_los_futuros_a_lo_que_tengo(cliente, monkeypatch):
+    monkeypatch.setattr(okx, "http_get", _fake_posiciones([]))     # nunca la red real
+    sin = cliente.get("/api/cartera/estado").get_json()
+    assert sin["futures"] is None and sin["futures_error"] is None
+    D._FUT_CACHE.clear()
+    monkeypatch.setattr(okx, "http_get", _fake_posiciones([_pos(margin="100", upl="-20")]))
+    con = cliente.get("/api/cartera/estado").get_json()
+    assert con["futures"]["value_eur"] == 72.0
+    assert con["value"] == round(sin["value"] + 72.0, 2)
+    assert con["spot_value"] == sin["value"]
+
+
+def test_estado_con_okx_caido_lo_dice_y_no_se_cae(cliente, monkeypatch):
+    def falla(path, headers):
+        raise okx.OkxError("sin respuesta de OKX")
+
+    monkeypatch.setattr(okx, "http_get", falla)
+    r = cliente.get("/api/cartera/estado")
+    assert r.status_code == 200
+    d = r.get_json()
+    assert d["futures"] is None and "sin respuesta de OKX" in d["futures_error"]
+    assert d["value"] == d["spot_value"]
+
+
+def test_futuros_vivos_no_comparte_cache_entre_cuentas(cliente, monkeypatch, tmp_path):
+    monkeypatch.setattr(okx, "http_get", _fake_posiciones([_pos(margin="100", upl="-20")]))
+    assert D._futuros_vivos()[0]["value_eur"] == 72.0
+    otra = tmp_path / "otra.env"
+    otra.write_text("OKX_API_KEY=otra\nOKX_API_SECRET=s\nOKX_API_PASSPHRASE=p\n", encoding="utf-8")
+    monkeypatch.setenv("CARTERA_OKX_ENV", str(otra))
+    monkeypatch.setattr(okx, "http_get", _fake_posiciones([]))
+    assert D._futuros_vivos() == (None, None)
+
+
+def test_futuros_vivos_trae_el_saldo_libre_de_la_moneda_de_margen(cliente, monkeypatch):
+    monkeypatch.setattr(okx, "http_get", _fake_posiciones([_pos()], libre_trading="1.5",
+                                                           libre_funding="0.5"))
+    assert D._futuros_vivos()[0]["free_cash"] == {"USDC": 2.0}
+
+
+def _usdc(qty=164.0, mv=150.0):
+    return {"ticker": "USDC-EUR", "kind": "Cripto", "qty": qty, "valued": True, "market_value": mv}
+
+
+def test_ajuste_margen_valora_el_usdc_del_libro_por_lo_que_queda_libre():
+    fondo = {"ticker": "FONDO", "kind": "Fondo", "qty": 10, "valued": True, "market_value": 1000.0}
+    pos, ajustes = D._ajuste_margen([fondo, _usdc()], {"free_cash": {"USDC": 2.0}})
+    assert pos[0] is fondo
+    assert pos[1]["qty"] == 2.0 and pos[1]["market_value"] == round(150 / 164 * 2, 2)
+    assert ajustes == [{"ticker": "USDC-EUR", "book_qty": 164.0, "free_qty": 2.0,
+                        "minus_eur": round(150 - 150 / 164 * 2, 2)}]
+
+
+def test_ajuste_margen_no_sube_el_libro_ni_toca_nada_sin_futuros():
+    assert D._ajuste_margen([_usdc(qty=1.0, mv=0.9)], {"free_cash": {"USDC": 50.0}})[1] == []
+    assert D._ajuste_margen([_usdc()], None) == ([_usdc()], [])
+
+
+def test_clases_no_cuenta_dos_veces_el_margen(cliente, monkeypatch):
+    monkeypatch.setattr(okx, "http_get", _fake_posiciones([_pos(margin="100", upl="-20")]))
+    monkeypatch.setattr(D, "_cartera_payload", lambda: {"positions": [_usdc()], "movements": [],
+                                                        "summary": {}})
+    d = cliente.get("/api/cartera/clases").get_json()
+    assert d["total"] == round(72.0 + 150 / 164 * 2, 2)
+
+
+def test_clases_reparte_los_futuros_como_su_propia_clase(cliente, monkeypatch):
+    monkeypatch.setattr(okx, "http_get", _fake_posiciones([_pos(margin="100", upl="-20")]))
+    d = cliente.get("/api/cartera/clases").get_json()
+    fila = next(r for r in d["rows"] if r["class"] == "futures")
+    assert fila["name"] == "Futuros (OKX)" and fila["eur"] == 72.0
+    assert d["total"] >= 72.0 and "FUTUROS-OKX" not in d["unclassified_tickers"]
 
 
 # ── instancias de otras personas ──────────────────────────────────────────

@@ -2159,6 +2159,74 @@ def api_cartera_okx_sync():
     return jsonify(resultado)
 
 
+# Los futuros cuentan en «Tengo» y en el reparto por clases con su valor de
+# HOY (margen + resultado abierto), leído en vivo. Se guarda un minuto, aciertos
+# y fallos por igual: la cabecera se pide a menudo y OKX caído no debe pagarse
+# con 20 s de espera en cada recarga. Sin claves, None sin tocar la red.
+_FUT_CACHE: dict = {}
+FUT_TTL_S = 60
+
+
+def _futuros_vivos():
+    """(totales de la subcartera de futuros, error). Ver `okx.resumir_posiciones`.
+
+    (None, None) = no hay claves o no hay posiciones; (None, "...") = OKX no
+    respondió. Distinguirlos importa: «sin futuros» y «no sé cuánto valen» se
+    leerían igual en «Tengo», y el segundo esconde dinero. Cualquier fallo se
+    queda aquí: la cabecera no puede caerse por un extra. La caché va por clave
+    de API, para que otra cuenta no herede los futuros de la anterior.
+    """
+    cfg, _ = _okx.leer_config()
+    if cfg is None:
+        return None, None
+    clave = cfg.get("key")
+    hit = _FUT_CACHE.get(clave)
+    if hit and time.time() - hit[0] < FUT_TTL_S:
+        return hit[1], hit[2]
+    try:
+        datos = _okx.posiciones_abiertas(cfg)
+        t, err = (datos["totals"] if datos["totals"]["n"] else None), None
+        if t:
+            t["free_cash"] = _okx.saldo_libre(cfg, {p["ccy"] for p in datos["positions"] if p["ccy"]})
+    except Exception as e:      # cualquier fallo de un extra se degrada, no tumba la cabecera
+        app.logger.warning("futuros OKX sin leer: %s", e)
+        t, err = None, f"No pude leer los futuros de OKX: {e}"
+    _FUT_CACHE[clave] = (time.time(), t, err)
+    return t, err
+
+
+FUT_TICKER = "FUTUROS-OKX"    # posición sintética: los futuros como UNA línea de la cartera
+
+
+def _ajuste_margen(positions, fut):
+    """Quita del libro el dinero que ahora es margen de los futuros.
+
+    El libro apunta compras y ventas, no traspasos: los USDC que se compraron y
+    luego pasaron a margen siguen en él, y sumarle los futuros los contaría dos
+    veces. Con futuros contados, cada posición del libro en una moneda de margen
+    (`USDC-EUR`, ...) se valora solo por las unidades que OKX dice LIBRES, al
+    mismo precio por unidad. Nunca sube: si el libro tiene menos, manda el libro.
+    El libro no se toca —sigue siendo la base fiscal—; solo el total.
+    Devuelve (posiciones, ajustes hechos).
+    """
+    libre = (fut or {}).get("free_cash") or {}
+    if not libre:
+        return positions, []
+    out, ajustes = [], []
+    for p in positions:
+        tk = str(p.get("ticker") or "").upper()
+        ccy = next((m for m in libre if tk.startswith(m.upper() + "-")), None)
+        qty, mv = p.get("qty") or 0.0, p.get("market_value")
+        if ccy is None or not p.get("valued") or mv is None or qty <= libre[ccy] or qty <= 1e-9:
+            out.append(p)
+            continue
+        unidad = mv / qty
+        ajustes.append({"ticker": p["ticker"], "book_qty": qty, "free_qty": libre[ccy],
+                        "minus_eur": round(mv - unidad * libre[ccy], 2)})
+        out.append({**p, "qty": libre[ccy], "market_value": round(unidad * libre[ccy], 2)})
+    return out, ajustes
+
+
 @app.route("/api/cartera/futuros")
 def api_cartera_futuros():
     """Posiciones de derivados abiertas en OKX, en vivo y valoradas en EUR.
@@ -3065,11 +3133,17 @@ def _cartera_estado(benchmark: str = "SPY"):
     aportado = (round(flujos.get("aportado", 0.0) - flujos.get("retirado", 0.0), 2)
                 if flujos else None)
 
+    # Lo que tengo incluye los futuros a su valor de hoy; la cobertura y los
+    # análisis de arriba siguen sobre el libro, que es de lo que hay series.
+    fut, fut_err = _futuros_vivos()
+    _, ajustes = _ajuste_margen(valoradas, fut)
+    con_fut = total - sum(a["minus_eur"] for a in ajustes) + (fut["value_eur"] if fut else 0.0)
+
     goal = _portfolio_goal()
     doce = None
     if aport and aport.get("rows"):
         doce = round(sum(r["in"] for r in aport["rows"][-12:]), 2)
-    plan = _goal_progress(goal, total, doce)
+    plan = _goal_progress(goal, con_fut, doce)
 
     try:
         splits = _cartera_splits(payload=p).get("pending") or []
@@ -3095,7 +3169,11 @@ def _cartera_estado(benchmark: str = "SPY"):
         vs = round(rend["twr_price_only"]["total"] - bt["total"], 6)
 
     return {
-        "value": round(total, 2),
+        "value": round(con_fut, 2),
+        "spot_value": round(total, 2),
+        "futures": fut,
+        "futures_error": fut_err,
+        "futures_adjust": ajustes,
         "contributed": aportado,
         "result": s.get("total_return"),
         "twr": t.get("total"), "twr_annualized": t.get("annualized"),
@@ -3380,7 +3458,15 @@ def api_cartera_clases():
         tabla = (geo.load_table() or {}).get("instruments") or {}
     except Exception:
         tabla = {}
-    return _json_response(_by_asset_class(p["positions"], tabla, base=BASE_CCY),
+    fut, _ = _futuros_vivos()
+    posiciones, _ = _ajuste_margen(p["positions"], fut)
+    # Solo un valor positivo: `by_asset_class` descarta lo que vale cero o menos
+    # (no es un peso), y una fila sintética así no aparecería de todos modos.
+    if fut and fut["value_eur"] > 0:
+        posiciones = [*posiciones, {"ticker": FUT_TICKER, "qty": 1.0, "valued": True,
+                                    "market_value": fut["value_eur"]}]
+        tabla = {**tabla, FUT_TICKER: {"asset_class": "futures"}}
+    return _json_response(_by_asset_class(posiciones, tabla, base=BASE_CCY),
                           max_age=0)
 
 

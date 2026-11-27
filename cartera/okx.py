@@ -371,7 +371,18 @@ def resumir_posiciones(filas: list, cambios: dict) -> dict:
             sin_valorar.append(inst)
         else:
             total += valor
-    return {"positions": posiciones, "total_eur": round(total, 2), "unvalued": sin_valorar}
+    # La subcartera de futuros en una cifra: lo puesto (margen), lo que va
+    # ganando o perdiendo y su ROI. Solo con las posiciones que se pudieron
+    # pasar a euros, las mismas que suman el total.
+    valoradas = [p for p in posiciones if p["value_eur"] is not None]
+    margen_eur = sum(p["margin"] * cambios[p["ccy"]] for p in valoradas)
+    upl_eur = sum(p["upl"] * cambios[p["ccy"]] for p in valoradas)
+    totales = {"n": len(posiciones), "value_eur": round(total, 2),
+               "margin_eur": round(margen_eur, 2), "upl_eur": round(upl_eur, 2),
+               "roi_pct": round(upl_eur / margen_eur * 100, 2) if margen_eur > 1e-9 else None,
+               "notional_usd": round(sum(p["notional_usd"] or 0 for p in posiciones), 2)}
+    return {"positions": posiciones, "total_eur": round(total, 2), "unvalued": sin_valorar,
+            "totals": totales}
 
 
 def posiciones_abiertas(cfg: dict, get=None) -> dict:
@@ -509,3 +520,23 @@ def tramo_abierto(fills: list, ct_val, contratos: float) -> dict:
             "avg_after": round(medio, 8) if (conocido and medio is not None and abs(pos) > 1e-9) else None,
         })
     return {"fills": tramo, "complete": completo}
+
+
+def saldo_libre(cfg: dict, monedas, get=None) -> dict:
+    """Unidades LIBRES de cada moneda: efectivo de la cuenta de trading más la de fondos.
+
+    Lo que está como margen de una posición no cuenta (OKX lo da como congelado,
+    fuera de `cashBal`): ese dinero ya vale lo que vale el futuro. Un fallo de
+    OKX se propaga: sin saldo no se puede ajustar, y ajustar a ciegas es peor.
+    """
+    get = get or http_get
+    libre = {}
+    for m in sorted(set(monedas)):
+        q = urllib.parse.urlencode({"ccy": m})
+        cuenta = _datos(get, cfg, "/api/v5/account/balance?" + q)
+        trading = sum(_num(d.get("cashBal"), 0.0) or 0.0
+                      for fila in cuenta for d in (fila.get("details") or []) if d.get("ccy") == m)
+        fondos = sum(_num(x.get("bal"), 0.0) or 0.0
+                     for x in _datos(get, cfg, "/api/v5/asset/balances?" + q) if x.get("ccy") == m)
+        libre[m] = round(trading + fondos, 8)
+    return libre
