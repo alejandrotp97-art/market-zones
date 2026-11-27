@@ -596,7 +596,13 @@ def test_resumir_posiciones_corto_y_margen_cruzado():
     assert p["margin"] == 30 and p["value_eur"] == round(30 - 0.0096, 2)
 
 
-def _fake_posiciones(filas, cambio="0.9"):
+def _fill(trade_id, side, sz, px, ts, inst="BTC-USD_UM_XPERP-310404", fee="-0.01"):
+    return {"instId": inst, "tradeId": str(trade_id), "billId": f"b{trade_id}", "ordId": "o",
+            "side": side, "posSide": "net", "fillSz": str(sz), "fillPx": str(px),
+            "fee": fee, "feeCcy": "USDC", "ts": str(ts)}
+
+
+def _fake_posiciones(filas, cambio="0.9", fills=(), ct_val="0.0001"):
     llamadas = []
 
     def get(path, headers):
@@ -606,6 +612,11 @@ def _fake_posiciones(filas, cambio="0.9"):
         if path.startswith("/api/v5/market/ticker"):
             inst = path.split("instId=")[1]
             return {"code": "0", "data": [{"instId": inst, "last": cambio}]}
+        if path.startswith("/api/v5/trade/fills-history"):
+            return {"code": "0", "data": [] if "after=" in path else list(fills)}
+        if path.startswith("/api/v5/public/instruments"):
+            inst = path.split("instId=")[1]
+            return {"code": "0", "data": [{"instId": inst, "ctVal": ct_val, "ctValCcy": "BTC"}]}
         raise AssertionError(f"ruta inesperada {path}")
     get.llamadas = llamadas
     return get
@@ -656,6 +667,129 @@ def test_endpoint_futuros_sin_cambio_deja_la_posicion_sin_valorar(cliente, monke
     monkeypatch.setattr(okx, "http_get", get)
     d = cliente.get("/api/cartera/futuros").get_json()
     assert d["unvalued"] == ["BTC-USD_UM_XPERP-310404"] and d["total_eur"] == 0
+
+
+# ── desglose de ejecuciones (DCA) ─────────────────────────────────────────
+
+def test_tramo_abierto_promedia_a_la_baja_y_empieza_tras_quedar_plano():
+    fills = [
+        _fill(1, "buy", 10, 90000, TS),            # tramo viejo...
+        _fill(2, "sell", 10, 95000, TS + 1000),    # ...cerrado: no es de la posición actual
+        _fill(3, "buy", 20, 80000, TS + 2000),
+        _fill(4, "buy", 20, 60000, TS + 3000),     # DCA a la baja
+        _fill(5, "sell", 10, 70000, TS + 4000),    # reducir no mueve el precio medio
+    ]
+    t = okx.tramo_abierto(list(reversed(fills)), ct_val=0.0001, contratos=30)
+    assert [f["trade_id"] for f in t["fills"]] == ["3", "4", "5"]
+    a, b, c = t["fills"]
+    assert a["date"] == "2026-10-08 01:30" and a["side"] == "compra"
+    assert a["contracts"] == 20 and a["units"] == 0.002 and a["price"] == 80000
+    assert a["notional"] == 160.0 and a["fee"] == -0.01
+    assert a["pos_after"] == 20 and a["avg_after"] == 80000
+    assert b["pos_after"] == 40 and b["avg_after"] == 70000
+    assert c["side"] == "venta" and c["pos_after"] == 30 and c["avg_after"] == 70000
+    assert t["complete"] is True
+
+
+def test_tramo_abierto_avisa_si_el_historial_no_cuadra_con_la_posicion():
+    t = okx.tramo_abierto([_fill(1, "buy", 5, 100, TS)], ct_val=1, contratos=8)
+    assert t["complete"] is False
+
+
+def test_descargar_fills_pagina_por_bill_id():
+    pedidas = []
+
+    def get(path, headers):
+        pedidas.append(path)
+        if "after=b101" in path:
+            return {"code": "0", "data": [_fill(1, "buy", 1, 1, TS)]}
+        return {"code": "0", "data": [_fill(i, "buy", 1, 1, TS) for i in range(200, 100, -1)]}
+
+    filas = okx.descargar_fills(CFG, get=get)
+    assert len(filas) == 101
+    assert "instType=FUTURES" in pedidas[0]
+    assert "after=b101" in pedidas[1]
+
+
+def test_endpoint_futuros_adjunta_compras_y_unidades(cliente, monkeypatch):
+    fills = [_fill(2, "buy", 10, 60000, TS + 1000), _fill(1, "buy", 10, 80000, TS)]
+    monkeypatch.setattr(okx, "http_get", _fake_posiciones([_pos()], fills=fills))
+    p = cliente.get("/api/cartera/futuros").get_json()["positions"][0]
+    assert p["units"] == 0.002 and p["unit_ccy"] == "BTC"
+    assert [f["price"] for f in p["fills"]] == [80000, 60000]
+    assert p["fills"][1]["avg_after"] == 70000
+    assert p["fills_complete"] is True
+
+
+def test_endpoint_futuros_guarda_las_compras_mas_alla_de_los_tres_meses(cliente, monkeypatch):
+    fills = [_fill(1, "buy", 20, 81900, TS)]
+    monkeypatch.setattr(okx, "http_get", _fake_posiciones([_pos()], fills=fills))
+    cliente.get("/api/cartera/futuros")
+    # OKX ya no la devuelve (fuera de su ventana de 3 meses): sale de la base.
+    monkeypatch.setattr(okx, "http_get", _fake_posiciones([_pos()], fills=[]))
+    p = cliente.get("/api/cartera/futuros").get_json()["positions"][0]
+    assert [f["trade_id"] for f in p["fills"]] == ["1"]
+    assert p["fills_complete"] is True
+
+
+def test_endpoint_futuros_sin_historial_sigue_mostrando_las_posiciones(cliente, monkeypatch):
+    base = _fake_posiciones([_pos()])
+
+    def get(path, headers):
+        if path.startswith("/api/v5/trade/fills-history"):
+            raise okx.OkxError("HTTP 500 de OKX")
+        return base(path, headers)
+
+    monkeypatch.setattr(okx, "http_get", get)
+    r = cliente.get("/api/cartera/futuros")
+    assert r.status_code == 200
+    d = r.get_json()
+    assert d["positions"][0]["inst_id"] == "BTC-USD_UM_XPERP-310404"
+    assert "HTTP 500" in d["fills_error"]
+
+
+def test_tramo_abierto_con_el_principio_perdido_no_inventa_un_corto():
+    # Las compras que abrieron la posición ya no están: la primera que queda es una venta.
+    fills = [_fill(1, "sell", 5, 100, TS), _fill(2, "buy", 10, 80, TS + 1000)]
+    t = okx.tramo_abierto(fills, ct_val=1, contratos=15)
+    assert [f["side"] for f in t["fills"]] == ["venta", "compra"]
+    assert [f["pos_after"] for f in t["fills"]] == [5, 15]      # heredaba 10
+    assert [f["avg_after"] for f in t["fills"]] == [None, None]   # sin el principio no se sabe
+    assert t["complete"] is False
+
+
+def test_tramo_abierto_corto_que_cruza_desde_largo():
+    fills = [_fill(1, "buy", 5, 100, TS), _fill(2, "sell", 8, 90, TS + 1000),
+             _fill(3, "sell", 2, 60, TS + 2000)]
+    t = okx.tramo_abierto(fills, ct_val=1, contratos=-5)
+    assert [f["trade_id"] for f in t["fills"]] == ["2", "3"]
+    assert [f["pos_after"] for f in t["fills"]] == [3, 5]
+    assert t["fills"][0]["avg_after"] == 90 and t["fills"][1]["avg_after"] == 78
+    assert t["complete"] is True
+
+
+def test_endpoint_futuros_con_la_base_bloqueada_sigue_mostrando_las_posiciones(cliente, monkeypatch):
+    import sqlite3 as _sq
+    fills = [_fill(1, "buy", 20, 81900, TS)]
+    monkeypatch.setattr(okx, "http_get", _fake_posiciones([_pos()], fills=fills))
+
+    def bloqueada():
+        raise _sq.OperationalError("database is locked")
+
+    monkeypatch.setattr(D, "_cartera_conn", bloqueada)
+    r = cliente.get("/api/cartera/futuros")
+    assert r.status_code == 200
+    d = r.get_json()
+    assert [f["trade_id"] for f in d["positions"][0]["fills"]] == ["1"]   # al menos lo de OKX
+    assert "database is locked" in d["fills_error"]
+
+
+def test_endpoint_futuros_ignora_una_ejecucion_con_fecha_rota(cliente, monkeypatch):
+    fills = [_fill(1, "buy", 20, 81900, TS), {**_fill(2, "buy", 1, 1, TS), "ts": "x"}]
+    monkeypatch.setattr(okx, "http_get", _fake_posiciones([_pos()], fills=fills))
+    r = cliente.get("/api/cartera/futuros")
+    assert r.status_code == 200
+    assert [f["trade_id"] for f in r.get_json()["positions"][0]["fills"]] == ["1"]
 
 
 # ── instancias de otras personas ──────────────────────────────────────────

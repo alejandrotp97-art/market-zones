@@ -380,4 +380,132 @@ def posiciones_abiertas(cfg: dict, get=None) -> dict:
     filas = _datos(get, cfg, RUTA_POSICIONES)
     monedas = sorted({str(r.get("ccy") or "") for r in filas if (_num(r.get("pos"), 0.0) or 0.0) != 0})
     cambios = {m: fx for m in monedas if (fx := _cambio_eur(get, cfg, m)) is not None}
-    return {**resumir_posiciones(filas, cambios), "fx": cambios}
+    datos = {**resumir_posiciones(filas, cambios), "fx": cambios}
+    for p in datos["positions"]:
+        ct_val, moneda = contrato(get, cfg, p["inst_id"])
+        p["ct_val"], p["unit_ccy"] = ct_val, moneda
+        p["units"] = round(p["contracts"] * ct_val, 10) if ct_val else None
+    return datos
+
+
+def adjuntar_fills(datos: dict, fills: list) -> dict:
+    """Cuelga de cada posición el desglose de sus ejecuciones (ver `tramo_abierto`)."""
+    por_inst: dict = {}
+    for f in fills:
+        por_inst.setdefault(str(f.get("instId") or ""), []).append(f)
+    for p in datos["positions"]:
+        con_signo = p["contracts"] if p["side"] == "largo" else -p["contracts"]
+        t = tramo_abierto(por_inst.get(p["inst_id"], []), p.get("ct_val"), con_signo)
+        p["fills"], p["fills_complete"] = t["fills"], t["complete"]
+    return datos
+
+
+# ── ejecuciones de futuros: el desglose de cada compra ────────────────────
+# OKX solo devuelve los últimos 3 meses de `fills-history`; quien hace DCA en una
+# posición más vieja que eso perdería sus primeras compras. Por eso el panel las
+# guarda en la base al leerlas (`futures_fills`) y aquí se trabaja sobre la unión.
+
+RUTA_FILLS = "/api/v5/trade/fills-history"
+RUTA_INSTRUMENTO = "/api/v5/public/instruments"
+
+
+def descargar_fills(cfg: dict, get=None) -> list:
+    """Ejecuciones de futuros de los últimos 3 meses, del más nuevo al más viejo."""
+    get = get or http_get
+    filas: list = []
+    despues = None
+    for _ in range(MAX_PAGES):
+        q = {"instType": "FUTURES", "limit": str(PAGE_LIMIT)}
+        if despues:
+            q["after"] = despues
+        pagina = _datos(get, cfg, RUTA_FILLS + "?" + urllib.parse.urlencode(q))
+        filas.extend(pagina)
+        if len(pagina) < PAGE_LIMIT:
+            break
+        ultimo = str(pagina[-1].get("billId") or "")
+        if not ultimo or ultimo == despues:
+            break
+        despues = ultimo
+    return filas
+
+
+def contrato(get, cfg: dict, inst: str) -> tuple:
+    """(valor de un contrato en el subyacente, su moneda). (None, None) si OKX no lo da."""
+    try:
+        filas = _datos(get, cfg, RUTA_INSTRUMENTO + "?" + urllib.parse.urlencode(
+            {"instType": "FUTURES", "instId": inst}))
+    except OkxError:
+        return None, None
+    fila = filas[0] if filas else {}
+    valor = _num(fila.get("ctVal"))
+    return (valor, fila.get("ctValCcy")) if valor and valor > 0 else (None, None)
+
+
+def _ts(f) -> int | None:
+    """Milisegundos de la ejecución; None si OKX trae algo que no es un número."""
+    ts = _num(f.get("ts"))
+    return int(ts) if ts is not None and ts > 0 else None
+
+
+def tramo_abierto(fills: list, ct_val, contratos: float) -> dict:
+    """Las ejecuciones de la posición abierta, con la posición y el precio medio tras cada una.
+
+    `contratos` lleva signo: + largo, - corto. Se parte de la posición REAL que da
+    OKX y se deshace el historial hacia atrás hasta que vale cero (o cambia de
+    lado): ahí empezó la posición de hoy. Hacerlo al revés —sumar desde cero—
+    inventa un corto cuando faltan las primeras compras y la primera que queda
+    es una venta.
+
+    Si el historial se acaba antes de llegar a cero, faltan ejecuciones:
+    `complete` es falso y el precio medio tras cada una queda en None, porque no
+    se conoce el de lo heredado. Hacia delante, ampliar promedia, reducir no lo
+    mueve y cruzar al otro lado empieza en el precio del cruce.
+    """
+    orden = sorted((f for f in fills if _ts(f) is not None and (_num(f.get("fillSz"), 0) or 0) > 0
+                    and _num(f.get("fillPx")) is not None),
+                   key=lambda f: (_ts(f), str(f.get("tradeId") or "")))
+
+    def delta(f):
+        sz = _num(f.get("fillSz"))
+        return sz if f.get("side") == "buy" else -sz
+
+    # Hacia atrás: dónde empezó la posición de hoy.
+    pos, inicio, previa = contratos, 0, None
+    for k in range(len(orden) - 1, -1, -1):
+        antes = pos - delta(orden[k])
+        if abs(antes) < 1e-9 or antes * pos < 0:
+            inicio, previa = k, antes
+            break
+        pos = antes
+    completo = previa is not None
+    if not completo:
+        previa = pos if orden else contratos      # lo heredado, de medio desconocido
+
+    # Hacia delante: posición y precio medio tras cada ejecución.
+    pos = 0.0 if abs(previa) < 1e-9 else previa
+    medio = None
+    conocido = completo
+    tramo: list = []
+    for f in orden[inicio:]:
+        sz, px, d = _num(f.get("fillSz")), _num(f.get("fillPx")), delta(f)
+        nueva = pos + d
+        if abs(pos) < 1e-9:
+            medio = px
+        elif pos * d > 0:                         # amplía: promedia
+            medio = (medio * abs(pos) + px * sz) / (abs(pos) + sz) if medio is not None else None
+        elif pos * nueva < 0:                     # cruza al otro lado
+            medio, conocido = px, True
+        pos = nueva
+        tramo.append({
+            "trade_id": str(f.get("tradeId") or ""),
+            "date": datetime.datetime.fromtimestamp(_ts(f) / 1000, TZ_MADRID).strftime("%Y-%m-%d %H:%M"),
+            "side": "compra" if d > 0 else "venta",
+            "contracts": sz,
+            "units": round(sz * ct_val, 10) if ct_val else None,
+            "price": px,
+            "notional": round(sz * ct_val * px, 2) if ct_val else None,
+            "fee": _num(f.get("fee")), "fee_ccy": f.get("feeCcy"),
+            "pos_after": round(abs(pos), 10),
+            "avg_after": round(medio, 8) if (conocido and medio is not None and abs(pos) > 1e-9) else None,
+        })
+    return {"fills": tramo, "complete": completo}

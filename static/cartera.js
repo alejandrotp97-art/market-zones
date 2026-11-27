@@ -173,19 +173,52 @@
     // Cuatro decimales sólo donde hacen falta: en 81.900 no dicen nada y
     // empujaban fuera de la tarjeta la columna que importa, el valor en euros.
     const px = (x) => nat(x, "", x != null && Math.abs(x) >= 100 ? 2 : 4);
-    body.innerHTML = rows.map((r) => `<tr>
-        <td title="${esc(r.inst_id)}"><span class="a-name">${esc(String(r.inst_id).split("_")[0])}</span>
+    const units = (x, ccy) => x == null ? "—" : hidden() ? MASK
+      : `${Number(x).toLocaleString("es-ES", { maximumFractionDigits: 8 })}${ccy ? " " + esc(ccy) : ""}`;
+    const COLS = 12;
+    // Una fila por posición y, debajo, su desglose plegado: cada ejecución con la
+    // posición y el precio medio que dejó. Es lo que hace legible un DCA a la baja.
+    const detalle = (r) => {
+      const fs = r.fills || [];
+      // El aviso va antes que el «sin ejecuciones»: una posición abierta sin
+      // ninguna es justo el caso más incompleto.
+      const aviso = r.fills_complete === false
+        ? `<div class="muted">⚠ El historial no llega a los ${qty(r.contracts)} contratos actuales: faltan ejecuciones anteriores a la ventana de OKX, así que el precio medio tras cada una no se puede saber.</div>` : "";
+      if (!fs.length) return aviso || `<div class="muted">Sin ejecuciones en el historial de OKX.</div>`;
+      return `${aviso}<table class="tbl fut-fills"><thead><tr>
+          <th>Fecha</th><th>Operación</th><th class="num">Contratos</th><th class="num">Unidades</th>
+          <th class="num">Precio</th><th class="num" title="Contratos x tamaño x precio">Importe</th>
+          <th class="num">Comisión</th><th class="num">Posición tras</th>
+          <th class="num" title="Precio medio de entrada tras esta ejecución">Precio medio tras</th></tr></thead><tbody>
+        ${fs.map((f) => `<tr><td>${esc(f.date)}</td>
+          <td style="color:${f.side === "compra" ? POS : NEG}">${esc(f.side)}</td>
+          <td class="num">${qty(f.contracts)}</td><td class="num">${units(f.units, r.unit_ccy)}</td>
+          <td class="num">${px(f.price)}</td><td class="num">${f.notional == null ? "—" : nat(f.notional, "USD")}</td>
+          <td class="num">${f.fee == null ? "—" : nat(f.fee, f.fee_ccy, 4)}</td>
+          <td class="num">${qty(f.pos_after)}</td><td class="num">${px(f.avg_after)}</td></tr>`).join("")}
+        </tbody></table>`;
+    };
+    body.innerHTML = rows.map((r, i) => `<tr class="fut-row" data-i="${i}" style="cursor:pointer" title="Ver las compras de esta posición">
+        <td><span class="a-name">▸ ${esc(String(r.inst_id).split("_")[0])}</span>
           <div class="a-sym">${r.opened ? "desde " + esc(r.opened) : esc(r.inst_id)}</div></td>
         <td>${esc(r.side)}</td>
-        <td class="num">${qty(r.contracts)}</td><td class="num">${r.lever == null ? "—" : r.lever + "x"}</td>
+        <td class="num">${qty(r.contracts)}</td><td class="num">${units(r.units, r.unit_ccy)}</td>
+        <td class="num">${r.lever == null ? "—" : r.lever + "x"}</td>
         <td class="num">${eur(r.value_eur)}</td><td class="num">${signed(r.upl)}</td>
         <td class="num">${pctCell(r.upl_pct)}</td><td class="num">${nat(r.margin, r.ccy)}</td>
         <td class="num">${px(r.avg_px)}</td><td class="num">${px(r.mark_px)}</td>
-        <td class="num">${px(r.liq_px)}</td></tr>`).join("");
+        <td class="num">${px(r.liq_px)}</td></tr>
+      <tr class="fut-det" data-i="${i}" hidden><td colspan="${COLS}" style="white-space:normal;padding:4px 11px 12px">${detalle(r)}</td></tr>`).join("");
+    body.querySelectorAll("tr.fut-row").forEach((tr) => tr.addEventListener("click", () => {
+      const det = body.querySelector(`tr.fut-det[data-i="${tr.dataset.i}"]`);
+      det.hidden = !det.hidden;
+      tr.querySelector(".a-name").textContent = (det.hidden ? "▸ " : "▾ ") + String(rows[+tr.dataset.i].inst_id).split("_")[0];
+    }));
     const base = P && P.summary ? P.summary.market_value : null;
     const notes = [`${rows.length} abierta${rows.length === 1 ? "" : "s"}`, `valor ${eur(d.total_eur)}`];
     if (base != null) notes.push(`cartera + futuros ${eur(base + d.total_eur)}`);
     if ((d.unvalued || []).length) notes.push(`⚠ sin cambio a EUR: ${d.unvalued.join(", ")} — fuera del total`);
+    if (d.fills_error) notes.push(`⚠ ${d.fills_error}`);
     leg.textContent = notes.join(" · ");
   }
 

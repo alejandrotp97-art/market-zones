@@ -1068,6 +1068,11 @@ def _cartera_conn():
     # NO puede saber si una cantidad del libro está en la escala vieja o en la
     # nueva —«10 títulos» es el mismo número a los dos lados—, así que la única
     # manera de cerrar el aviso es que alguien lo cierre.
+    # Ejecuciones de futuros de OKX, tal cual llegan: OKX solo da 3 meses de
+    # historial y el desglose de un DCA más largo se perdería sin esta copia.
+    c.execute("""CREATE TABLE IF NOT EXISTS futures_fills(
+        inst_id TEXT, trade_id TEXT, ts INTEGER, raw TEXT,
+        PRIMARY KEY (inst_id, trade_id))""")
     c.execute("""CREATE TABLE IF NOT EXISTS split_ack(
         ticker TEXT, split_date TEXT, action TEXT, ts TEXT DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (ticker, split_date))""")
@@ -2169,7 +2174,27 @@ def api_cartera_futuros():
         datos = _okx.posiciones_abiertas(cfg)
     except _okx.OkxError as e:
         return jsonify({"error": f"No pude leer OKX: {e}"}), 502
-    return _json_response(datos, max_age=0)
+    # El desglose es un extra: si OKX no da el historial, las posiciones se ven
+    # igual y se avisa. Lo leído se guarda, porque OKX solo devuelve 3 meses.
+    try:
+        nuevos = _okx.descargar_fills(cfg)
+    except _okx.OkxError as e:
+        nuevos, datos["fills_error"] = [], f"No pude leer el historial de OKX: {e}"
+    validos = [f for f in nuevos if f.get("instId") and f.get("tradeId") and _okx._ts(f) is not None]
+    insts = [p["inst_id"] for p in datos["positions"]]
+    try:
+        with _cartera_conn() as c:
+            c.executemany("INSERT OR IGNORE INTO futures_fills(inst_id,trade_id,ts,raw) VALUES(?,?,?,?)",
+                          [(str(f["instId"]), str(f["tradeId"]), _okx._ts(f), json.dumps(f))
+                           for f in validos])
+            guardados = [json.loads(r[0]) for r in c.execute(
+                "SELECT raw FROM futures_fills WHERE inst_id IN ({})".format(",".join("?" * len(insts))),
+                insts)] if insts else []
+    except sqlite3.Error as e:
+        # Sin base, al menos lo que acaba de dar OKX: las posiciones no se caen por el extra.
+        guardados = validos
+        datos["fills_error"] = f"No pude guardar el historial de futuros: {e}"
+    return _json_response(_okx.adjuntar_fills(datos, guardados), max_age=0)
 
 
 @app.route("/api/cartera/export")

@@ -203,15 +203,19 @@
              movimientos (margen + resultado abierto, no unidades compradas), así
              que no entran en los totales de arriba: se suman aparte. -->
         <section class="card" data-card="futuros" id="fut-card" hidden>
-          <div class="card-h"><span>Futuros (OKX)</span><span id="fut-legend" class="legend"></span></div>
+          <div class="card-h"><span>Futuros (OKX) <span class="muted" style="font-weight:400">· pulsa una fila para ver sus compras</span></span><span id="fut-legend" class="legend"></span></div>
           <div class="scroll"><table class="tbl">
             <thead><tr>
               <th>Contrato</th><th>Lado</th>
-              <th class="num">Contratos</th><th class="num">Apal.</th>
-              <th class="num" title="Margen más P&L abierto, en EUR al cambio de OKX">Valor</th>
-              <th class="num" title="En la moneda del margen">P&L abierto</th><th class="num">%</th>
+              <th class="num">Contratos</th>
+              <th class="num" title="Contratos por el tamaño de cada contrato: cuánto subyacente tienes">Unidades</th>
+              <th class="num">Apal.</th>
+              <th class="num" title="Margen más P&L abierto, en EUR al cambio de OKX">Valor actual</th>
+              <th class="num" title="En la moneda del margen">P&L abierto</th>
+              <th class="num" title="P&L abierto sobre el margen puesto">ROI</th>
               <th class="num">Margen</th>
-              <th class="num">Entrada</th><th class="num">Marca</th>
+              <th class="num" title="Precio medio de todas las compras de la posición abierta">Precio medio entrada</th>
+              <th class="num" title="Precio de marca de OKX">Precio actual</th>
               <th class="num" title="Precio al que OKX liquidaría la posición">Liquidación</th>
             </tr></thead><tbody id="fut-body"></tbody>
           </table></div>
