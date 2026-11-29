@@ -12,6 +12,15 @@ Si alguien cambia una constante de DAILY, o mete una regresión en la ruta
 diaria, esto se cae — que es justamente lo que el otro test no podía hacer.
 
 Cubre las tres ramas de selección de modelo: full, reduced y none.
+
+TOLERANCIA: los números se comparan con `RTOL`, no bit a bit. `math.erf`
+(zones/normalize.py) sale de la libm del sistema, y al pasar el CI de
+ubuntu-24.04 a ubuntu-26.04 (glibc nueva) cuatro de 600 puntuaciones cambiaron
+en la última cifra: 64.3076307732673 frente a 64.30763077326732, diferencia
+relativa 2,2e-16. Eso es redondeo de la plataforma, no una regresión. Una
+constante cambiada o un error en la ruta diaria mueven el número órdenes de
+magnitud más, y `test_la_tolerancia_sigue_cazando_un_cambio_real` lo comprueba.
+Las etiquetas (zona y convicción) siguen siendo exactas.
 """
 import os
 import pathlib
@@ -30,6 +39,9 @@ CASES = ("full", "reduced", "none")
 NUM_COLS = ("score", "score_raw", "stretch", "rsi", "drawdown", "trend_dev",
             "volatility", "vol_pct", "volu_pct", "climax")
 STR_COLS = ("zone_name", "conviction")
+# Unas 4500 veces la diferencia observada entre glibc 2.39 y la de ubuntu-26.04.
+RTOL = 1e-12
+ATOL = 1e-12
 
 
 @pytest.fixture(scope="module")
@@ -54,8 +66,17 @@ def test_daily_matches_pre_refactor_engine(golden, case):
     for c in NUM_COLS:
         np.testing.assert_allclose(
             out[c].to_numpy(float), golden[f"{case}/out/{c}"],
-            rtol=0, atol=0, equal_nan=True,
+            rtol=RTOL, atol=ATOL, equal_nan=True,
             err_msg=f"[{case}] la columna '{c}' se desvió del motor pre-refactor")
+
+
+def test_la_tolerancia_sigue_cazando_un_cambio_real(golden):
+    """Un desvío de una parte en mil millones, muy por debajo de lo que mueve
+    cualquier constante del motor, sigue haciendo fallar la comparación."""
+    ref = golden["full/out/score"]
+    tocado = ref * (1 + 1e-9)
+    with pytest.raises(AssertionError):
+        np.testing.assert_allclose(tocado, ref, rtol=RTOL, atol=ATOL, equal_nan=True)
 
 
 @pytest.mark.parametrize("case", CASES)
