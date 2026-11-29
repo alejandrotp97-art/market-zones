@@ -375,6 +375,7 @@ def test_todos_los_ganchos_del_mapa_existen_en_la_plantilla(cli):
 # esté aquí ni en el HTML es un fallo, no una excepción silenciosa.
 _PINTADOS_EN_CALIENTE = {
     "fi-g", "fi-go", "fi-l", "fi-out", "fi-qty", "fi-tk",       # simulador de venta
+    "fi-d1", "fi-d2",                                            # sus dos fechas (F8)
     "g-capital", "g-horizon", "g-losses", "g-monthly", "plan-form",   # objetivo
     "rb-cash", "rb-go",                                        # rebalanceo
 }

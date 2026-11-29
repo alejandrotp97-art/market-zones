@@ -555,6 +555,44 @@ def test_las_minusvalias_guardadas_en_el_plan_siguen_llegando_al_simulador(libro
     assert d["losses_stored"] == 0.0
 
 
+def test_el_simulador_consume_los_saldos_por_ano_y_compara_con_el_1_de_enero(libro):
+    """L7: el simulador no veía los saldos fechados de `irpf_saldos_pendientes`.
+    Ahora corre el mismo ejercicio que la pantalla fiscal, así que un saldo de
+    hace dos años se aplica a la plusvalía, y el segundo escenario por defecto es
+    el 1 de enero siguiente."""
+    import datetime as dt
+    ano = dt.date.today().year
+    _post(libro, ticker="AAA", side="buy", quantity=10, price=100, date="2024-01-01")
+    r = libro.post("/api/cartera/irpf/saldos",
+                   json={"ano_origen": ano - 2, "cajon": "ganancias", "importe": 120},
+                   headers={D.CSRF_HEADER: "1"})
+    assert r.status_code == 200
+    d = libro.get("/api/cartera/simular-venta?ticker=AAA&qty=10").get_json()
+    assert d["result"] == 200.0                       # 10 × (120 − 100)
+    assert d["losses_used"] == 120.0
+    assert d["taxable_base"] == 80.0
+    apl = d["simulacion"]["arrastre"]["aplicado"]
+    assert [(a["ano_origen"], a["diferencia"]) for a in apl] == [(ano - 2, 120.0)]
+    assert [e["fecha"] for e in d["escenarios"]] == [dt.date.today().isoformat(),
+                                                     f"{ano + 1}-01-01"]
+    assert isinstance(d["diferencias"], list)
+
+
+def test_otras_ganancias_son_las_de_fuera_del_libro_y_suben_el_tramo(libro):
+    """Las del libro ya están en el ejercicio; `other_gains` añade las de
+    fuera. Con 50.000 € de fuera, la plusvalía de 200 tributa al 23 %."""
+    _post(libro, ticker="AAA", side="buy", quantity=10, price=100, date="2024-01-01")
+    d = libro.get("/api/cartera/simular-venta?ticker=AAA&qty=10&other_gains=50000").get_json()
+    assert d["other_gains_auto"] is False
+    assert d["other_gains"] == 50000.0
+    assert d["tax"] == pytest.approx(200 * 0.23)
+
+
+def test_una_fecha_ilegible_da_400(libro):
+    _post(libro, ticker="AAA", side="buy", quantity=10, price=100, date="2024-01-01")
+    assert libro.get("/api/cartera/simular-venta?ticker=AAA&date=ayer").status_code == 400
+
+
 def test_un_instrumento_que_no_esta_en_cartera_da_404(libro):
     _post(libro, ticker="AAA", side="buy", quantity=10, price=100)
     assert libro.get("/api/cartera/simular-venta?ticker=ZZZ&qty=1").status_code == 404

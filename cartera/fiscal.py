@@ -25,11 +25,15 @@ LO QUE ESTE MÓDULO NO SABE, Y NO PUEDE ADIVINAR
 
 Todo eso entra por parámetro. Lo que no se le pasa, no se supone: se declara
 que falta.
+
+Desde F8 el simulador del panel es `irpf.simulador`, sobre el ejercicio
+completo. Aquí quedan las piezas puras que otros usan: la cuota por tramos es
+la de `irpf.normativa` (una sola copia de la escala y de su aritmética).
 """
 from __future__ import annotations
 
 from .irpf.lotes import dentro_de_ventana
-from .irpf.normativa import escala_ahorro
+from .irpf.normativa import _cuota, escala_ahorro
 
 # Tramos estatales de la BASE DEL AHORRO del IRPF. Van con su año porque
 # cambian, y entran por parámetro para que una reforma se arregle sin tocar la
@@ -72,21 +76,6 @@ def fifo_preview(lots, qty):
     return consumidos, coste, max(0.0, restante)
 
 
-def _cuota(base, tramos):
-    """Impuesto TOTAL sobre una base del ahorro, por tramos."""
-    if base <= 0:
-        return 0.0
-    total, anterior = 0.0, 0.0
-    for techo, tipo in tramos:
-        tope = base if techo is None else min(base, techo)
-        if tope > anterior:
-            total += (tope - anterior) * tipo
-            anterior = tope
-        if techo is not None and base <= techo:
-            break
-    return total
-
-
 def tax_on_gain(gain, tramos=None, already=0.0):
     """Impuesto que AÑADE una ganancia sobre una base que ya tenía `already`.
 
@@ -111,6 +100,12 @@ def simulate_sale(lots, qty, price, fee=0.0, fx=1.0, *, tramos=None,
 
     `pending_losses` son minusvalías pendientes de compensar. Reducen la base,
     nunca por debajo de cero, y lo que sobra sigue pendiente.
+
+    Es la cuenta de UNA venta sobre una lista de lotes, sin cajones ni
+    ejercicio. El panel ya no la usa: `/api/cartera/simular-venta` corre el
+    simulador del ejercicio completo (`irpf.simulador`, fase F8), que añade la
+    venta al libro y pasa por el mismo FIFO y el mismo ejercicio que la
+    declaración. Se conserva como función pura de referencia.
     """
     qty = float(qty or 0.0)
     consumidos, coste, faltan = fifo_preview(lots, qty)

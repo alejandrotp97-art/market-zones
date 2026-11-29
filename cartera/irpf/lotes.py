@@ -378,7 +378,10 @@ def _transmitir(cola, base, q, px, fee, rate, kind, abiertas, r7=True, why_rate=
             coste += take * lote["unit"]
         gastados.append({"qty": take, "fecha": lote["fecha"], "ticker": lote["ticker"],
                          "coste": (None if lote["unit"] is None else take * lote["unit"]),
-                         "origen": lote.get("origen")})
+                         "origen": lote.get("origen"),
+                         # Si del lote quedan títulos en la cola tras esta
+                         # transmisión: el simulador lo enseña como «(parte)».
+                         "parcial": take < lote["qty"] - 1e-12})
         # Lo diferido viaja con el lote: sale en la proporción de títulos
         # que salen de él.
         frac = take / lote["qty"]

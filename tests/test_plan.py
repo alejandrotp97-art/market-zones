@@ -409,3 +409,37 @@ def test_ningun_texto_fiscal_de_f7_es_una_orden():
     assert "95 ter.10" in texto and "sin precio" in texto
     for verbo in VERBOS_DE_ORDEN:
         assert verbo not in texto, f"aparece «{verbo}»"
+
+
+def test_ningun_texto_del_simulador_es_una_orden_ni_elige_escenario():
+    """Plan §3.3 y F8: el simulador describe qué cambiaría en cada escenario.
+    Además de las órdenes, no puede calificar uno frente a otro: «mejor» o
+    «peor» ya es elegir. Se recorren textos y claves de todas las ramas que
+    escriben algo: pérdida diferida, día D, permuta, saldo que caduca y cambio
+    que falta."""
+    from test_irpf_cripto import LIBRO, USD_090
+    from test_irpf_cripto import Mercado as MercadoCripto
+    from test_irpf_lotes import FakeMarket, mov
+
+    from cartera.irpf.simulador import comparar, simular
+
+    etf = "IE00B4L5Y983.DE"
+    salidas = [
+        simular([mov(1, "buy", 10, 100.0, "2025-01-10", etf),
+                 mov(2, "buy", 5, 100.0, "2025-10-15", etf)], FakeMarket(),
+                ticker=etf, qty=10, price=50.0, hoy="2025-11-29"),
+        simular(LIBRO[:2], MercadoCripto(USD_090), ticker="BTC-USDC", qty=1, price=1.0,
+                hoy="2025-02-01"),
+        simular([mov(1, "buy", 10, 100.0, "2024-01-10", "USX")],
+                FakeMarket(ccy={"USX": "USD"}, fx={}), ticker="USX", qty=10, price=150.0,
+                hoy="2025-11-29"),
+        comparar([mov(1, "buy", 10, 300.0, "2021-01-10", "AAA"),
+                  mov(2, "sell", 10, 100.0, "2021-06-01", "AAA"),
+                  mov(3, "buy", 10, 100.0, "2024-01-10", "0P0001CLDK.F")], FakeMarket(),
+                 ticker="0P0001CLDK.F", qty=10, price=150.0, hoy="2025-11-29",
+                 fechas=("2025-12-15",)),
+    ]
+    texto = " ".join(_textos(salidas)).lower()
+    assert "caduca al cierre" in texto and "valores homogéneos" in texto
+    for verbo in (*VERBOS_DE_ORDEN, "mejor", "peor"):
+        assert verbo not in texto, f"aparece «{verbo}»"

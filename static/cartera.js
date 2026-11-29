@@ -778,7 +778,68 @@
   // adorno: el coste FIFO y el resultado salen del libro y se pueden
   // comprobar; el impuesto depende de una ley que cambia y de cosas que este
   // panel no ve. Presentarlos juntos convertiría una estimación en un dato.
-  const FISC = { ticker: null, qty: "", gains: "", losses: "" };
+  const FISC = { ticker: null, qty: "", gains: "", losses: "", date: "", date2: "" };
+  const TAG_EX = `<span class="fi-tag">exacto</span>`;
+  const TAG_EST = `<span class="fi-tag fi-tag-est">estimación</span>`;
+  const CAJON_SIM = { ganancias: "ganancias y pérdidas", rendimientos: "rendimientos" };
+
+  // Una fila antes → después (diferencia) de cualquier `{antes, despues, diferencia}`.
+  function parRow(label, p, tag) {
+    if (!p) return "";
+    return `<tr><td>${label} ${tag || ""}</td><td class="num">${eur(p.antes)}</td>
+      <td class="num">${eur(p.despues)}</td><td class="num">${signed(p.diferencia, " €")}</td></tr>`;
+  }
+
+  // F8: el efecto de la operación sobre el ejercicio completo. Todo sale de
+  // correr el mismo ejercicio con y sin ella; aquí solo se pinta.
+  function simBlock(s) {
+    const ex = s.exacto, est = s.estimacion, arr = s.arrastre, v = s.ventana_homogeneos;
+    const cajones = Object.entries(ex.cajones).map(([c, p]) => parRow("Cajón " + CAJON_SIM[c], p, TAG_EX)).join("");
+    const comp = parRow("Pérdidas contra rendimientos (25 %)", s.compensacion.ganancias_contra_rendimientos, TAG_EX)
+      + parRow("Rendimientos negativos contra ganancias (25 %)", s.compensacion.rendimientos_contra_ganancias, TAG_EX);
+    const apl = arr.aplicado.map((a) => parRow(`Saldo de ${a.ano_origen ?? "sin año"} (${CAJON_SIM[a.cajon]}) aplicado contra ${CAJON_SIM[a.contra]}`, a, TAG_EX)).join("");
+    const pen = arr.pendientes.map((a) => parRow(`Saldo pendiente de ${a.ano_origen ?? "sin año"} (${CAJON_SIM[a.cajon]})${a.caduca ? ", caduca al cierre de " + a.caduca : ""}`, a, TAG_EX)).join("");
+    const gen = arr.generado.map((a) => parRow(`Saldo negativo nuevo (${CAJON_SIM[a.cajon]})`, a, TAG_EX)).join("");
+    const cuota = ["estatal", "autonomica", "total"].map((k) =>
+      parRow("Cuota " + (k === "autonomica" ? "autonómica" : k), est.cuota[k], TAG_EST)).join("");
+    const ret = s.retencion;
+    return `
+      <div class="ex-h" style="margin-top:14px">Efecto en el ejercicio ${s.ano}</div>
+      <table class="tbl fi-lots"><thead><tr><th></th><th class="num">Sin la operación</th>
+        <th class="num">Con ella</th><th class="num">Diferencia</th></tr></thead><tbody>
+        ${cajones}${comp}${apl}${pen}${gen}
+        ${parRow("Base liquidable del ahorro", est.base_liquidable.total, TAG_EST)}
+        ${cuota}
+        ${parRow("Deducción por doble imposición", est.deduccion_doble_imposicion, TAG_EST)}
+        ${parRow("Cuota tras la deducción", est.cuota_tras_deduccion, TAG_EST)}
+      </tbody></table>
+      ${est.why ? `<p class="mut small">Cuota sin calcular: ${esc(est.why)}</p>` : ""}
+      ${ex.why ? `<p class="mut small">Resultado sin calcular: ${esc(ex.why)}</p>` : ""}
+      ${v.textos.map((t) => `<p class="mut small">${TAG_EX} ${esc(t)}</p>`).join("")}
+      <p class="mut small">${TAG_EST} Retención: ${ret.importe != null ? eur(ret.importe) : "—"}${
+        ret.texto ? " · " + esc(ret.texto) : ""}${ret.why ? " · " + esc(ret.why) : ""}</p>
+      ${(s.avisos || []).map((a) => `<p class="mut small">⚠ ${esc(a)}</p>`).join("")}`;
+  }
+
+  // Los escenarios lado a lado. Describe en qué difieren; no elige ninguno.
+  function escBlock(d) {
+    const e = d.escenarios || [];
+    if (e.length < 2) return "";
+    const fila = (label, f) => `<tr><td>${label}</td>${e.map((x) => `<td class="num">${f(x)}</td>`).join("")}</tr>`;
+    const sum = (xs) => xs.reduce((a, x) => a + (x.diferencia || 0), 0);
+    return `
+      <div class="ex-h" style="margin-top:14px">La misma operación en dos fechas</div>
+      <table class="tbl fi-lots"><thead><tr><th></th>${e.map((x) =>
+        `<th class="num">${esc(x.fecha)} · ejercicio ${x.ano}</th>`).join("")}</tr></thead><tbody>
+        ${fila(`Resultado computable ${TAG_EX}`, (x) => signed(x.ventana_homogeneos.computable, " €"))}
+        ${fila(`Cajón de ganancias ${TAG_EX}`, (x) => signed(x.exacto.cajones.ganancias.diferencia, " €"))}
+        ${fila(`Saldos pendientes aplicados ${TAG_EX}`, (x) => eur(sum(x.arrastre.aplicado)))}
+        ${fila(`Base liquidable ${TAG_EST}`, (x) => signed(x.estimacion.base_liquidable.total.diferencia, " €"))}
+        ${fila(`Cuota ${TAG_EST}`, (x) => signed(x.estimacion.cuota.total.diferencia, " €"))}
+        ${fila(`Retención ${TAG_EST}`, (x) => eur(x.retencion.importe))}
+      </tbody></table>
+      ${(d.diferencias || []).map((t) => `<p class="mut small">${esc(t)}</p>`).join("")}`;
+  }
 
   function renderFiscForm(p) {
     const abiertas = (p.positions || []).filter((r) => r.qty > 1e-9 && r.valued);
@@ -796,11 +857,16 @@
         <label>Instrumento <select id="fi-tk">${sel}</select></label>
         <label>Vendo <input type="number" id="fi-qty" step="any" min="0"
           value="${FISC.qty}" placeholder="todo"> títulos</label>
+        <label>Fecha <input type="date" id="fi-d1" value="${FISC.date}"></label>
+        <label>Comparar con <input type="date" id="fi-d2" value="${FISC.date2}"></label>
         <button type="button" id="fi-go" class="primary-mini">Calcular</button>
       </div>
       <div id="fi-out" class="mut">Elige cuántos títulos y pulsa calcular.</div>`;
     $("fi-tk").addEventListener("change", () => { FISC.ticker = $("fi-tk").value; runFisc(); });
-    $("fi-go").addEventListener("click", () => { FISC.qty = $("fi-qty").value; runFisc(); });
+    $("fi-go").addEventListener("click", () => {
+      FISC.qty = $("fi-qty").value; FISC.date = $("fi-d1").value; FISC.date2 = $("fi-d2").value;
+      runFisc();
+    });
   }
 
   async function runFisc() {
@@ -811,12 +877,14 @@
     if (FISC.qty !== "") qs.set("qty", FISC.qty);
     if (FISC.gains !== "") qs.set("other_gains", FISC.gains);
     if (FISC.losses !== "") qs.set("pending_losses", FISC.losses);
+    if (FISC.date) qs.set("date", FISC.date);
+    if (FISC.date2) qs.set("date2", FISC.date2);
     let d;
     try { d = await (await fetch("/api/cartera/simular-venta?" + qs)).json(); }
     catch (e) { out.innerHTML = `<span class="mut">No pude calcularlo.</span>`; return; }
     if (d.error) { out.innerHTML = `<span class="mut">${esc(d.error)}</span>`; return; }
 
-    const gana = d.result >= 0;
+    const gana = d.result == null || d.result >= 0;
     const lotes = d.lots.map((l) => `<tr>
       <td>${esc(l.date || "—")}${l.partial ? ' <span class="mut small">(parte)</span>' : ""}</td>
       <td class="num">${qty(l.qty)}</td>
@@ -849,29 +917,24 @@
             <div class="vs-row"><span>Te quedarían</span><b>${eur(d.net)}</b></div>`
           : `<p class="mut">Una minusvalía no paga impuesto. ${esc(d.loss_note || "")}</p>`}
           <div class="fi-inputs">
-            <label>Otras ganancias del año (€)
+            <label>Ganancias del año fuera de este libro (€)
               <input type="number" id="fi-g" step="any" min="0" value="${FISC.gains}"
-                placeholder="${d.other_gains}"></label>
-            <label>Minusvalías pendientes (€)
-              <input type="number" id="fi-l" step="any" min="0" value="${FISC.losses}"
                 placeholder="0"></label>
+            <label>Minusvalías pendientes, sustituye a los saldos apuntados (€)
+              <input type="number" id="fi-l" step="any" min="0" value="${FISC.losses}"
+                placeholder="saldos apuntados"></label>
           </div>
         </div>
       </div>
-      ${d.repurchase.length ? `<p class="perf-note" style="border-color:#cf8b3a;background:color-mix(in srgb,#cf8b3a 8%,transparent)">
-        ⚠ Has comprado ${esc(d.ticker)} hace ${d.repurchase[0].days} días
-        (${esc(d.repurchase[0].date)}). Con una recompra dentro ${d.listed
-          ? "de los dos meses anteriores o posteriores"
-          : "del año anterior o posterior (no cotiza)"}, la minusvalía
-        <b>no se puede computar todavía</b>.
-        Y hacia delante este panel no sabe si vas a recomprar.</p>` : ""}
+      ${d.simulacion ? simBlock(d.simulacion) : ""}
+      ${escBlock(d)}
       ${d.short ? `<p class="mut small">⚠ Sólo tienes ${qty(d.held)}: se ha simulado sobre eso.</p>` : ""}
-      <p class="mut small"><b>Esto no es asesoramiento fiscal.</b> El impuesto sale de
-        los tramos estatales del ahorro de ${d.brackets_year} aplicados a lo que este
-        panel ve. No conoce el resto de tus rentas del ahorro fuera de esta cartera,
-        ni tus minusvalías de ejercicios anteriores —los dos campos de arriba están
-        para que se las digas—, ni si tributas en País Vasco o Navarra, que tienen su
-        propio régimen.</p>`;
+      <p class="mut small"><b>Esto no es asesoramiento fiscal.</b> El impuesto es la
+        diferencia de la cuota del ahorro de ${d.brackets_year} (escala estatal y
+        autonómica) entre el ejercicio sin la venta y con ella, con los mismos cajones,
+        compensación y saldos que «Ejercicio fiscal». No conoce el resto de tus rentas
+        del ahorro fuera de esta cartera —el campo de arriba está para que se las
+        digas—, ni si tributas en País Vasco o Navarra, que tienen su propio régimen.</p>`;
 
     ["fi-g", "fi-l"].forEach((id) => {
       const el = $(id);

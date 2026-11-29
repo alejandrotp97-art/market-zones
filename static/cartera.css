@@ -583,3 +583,8 @@ table.fi-lots td,table.fi-lots th{padding:4px 8px;}
    a lo ancho del campo no se lee como opción; en línea con su texto, sí. */
 #add-form label.f-chk{flex-direction:row;align-items:center;gap:7px;}
 #add-form label.f-chk input{width:auto;}
+
+/* F8: cada importe del simulador dice si sale del libro o es una estimación */
+.fi-tag{display:inline-block;font-size:9.5px;letter-spacing:.04em;text-transform:uppercase;
+  padding:1px 5px;border-radius:4px;border:1px solid var(--border);color:var(--muted);}
+.fi-tag-est{border-style:dashed;}

@@ -48,10 +48,8 @@ from cartera.dividends import monthly_received as _div_received
 from cartera.exposure import by_asset_class as _by_asset_class
 from cartera.exposure import by_economic_currency as _ccy_economic
 from cartera.exposure import by_quote_currency as _ccy_quote
-from cartera.fiscal import TRAMOS_ANO as _TRAMOS_ANO
 from cartera.fiscal import loss_offset_note as _loss_note
 from cartera.fiscal import repurchase_risk as _repurchase_risk
-from cartera.fiscal import simulate_sale as _simulate_sale
 
 # El dominio de la cartera vive en su propio paquete: qué significa un
 # movimiento no depende de que haya un navegador delante. Aquí dentro siguen
@@ -64,6 +62,8 @@ from cartera.irpf.ejercicio import ejercicio as _irpf_ejercicio
 from cartera.irpf.informativas import modelos_720_721 as _irpf_modelos_720_721
 from cartera.irpf.lotes import hechos_fiscales as _hechos_fiscales
 from cartera.irpf.lotes import publicar as _hecho_publico
+from cartera.irpf.simulador import comparar as _irpf_comparar
+from cartera.irpf.simulador import hecho_externo as _irpf_hecho_externo
 from cartera.irpf.traspasos import motivo_no_traspasable as _motivo_no_traspasable
 from cartera.irpf.traspasos import validar as _validar_traspaso
 from cartera.lookthrough import sector_exposure as _sector_exposure
@@ -3642,37 +3642,22 @@ def api_cartera_estado():
         return jsonify({"error": str(e)}), 502
 
 
-def _realized_this_year(movs, year):
-    """Plusvalía FIFO realizada en el año en curso, en euros.
-
-    Se obtiene corriendo la MISMA contabilidad dos veces —con todo el libro y
-    con el libro hasta el 31 de diciembre anterior— y restando. Reimplementar
-    aquí un FIFO «por año» sería una segunda copia de la regla más delicada del
-    proyecto, y dos copias divergen: bastaría un arreglo en una para que la
-    pantalla de impuestos dejara de cuadrar con la de resultados.
-
-    Importa porque decide el TRAMO: una ganancia nueva no tributa al tipo más
-    bajo si ese año ya se han realizado otras.
-    """
-    corte = f"{year}-01-01"
-    previos = [m for m in movs if (m.get("date") or "") and m["date"] < corte]
-    mkt = _Market()
-    total = sum(p["realized_fifo"] for p in _compute_positions(_vista_cartera(movs), mkt)
-                if p["realized_fifo"] is not None)
-    antes = sum(p["realized_fifo"] for p in _compute_positions(_vista_cartera(previos), mkt)
-                if p["realized_fifo"] is not None) if previos else 0.0
-    return round(total - antes, 2)
-
-
 @app.route("/api/cartera/simular-venta")
 def api_cartera_simular_venta():
     """Qué dejaría una venta: lo exacto del libro y lo estimado de la ley.
 
-    Los dos bloques salen SEPARADOS a propósito. El coste FIFO, el ingreso y el
-    resultado se derivan de movimientos ya apuntados y se pueden comprobar. El
-    impuesto es una estimación que depende de una ley que cambia y de cosas que
-    este programa no ve: el resto de tus rentas del ahorro, tus minusvalías de
-    ejercicios anteriores y si tributas en territorio foral.
+    Desde F8 el cálculo es `cartera.irpf.simulador`: la venta hipotética se
+    añade al libro y se pasa por el mismo FIFO fiscal (por ISIN) y el mismo
+    ejercicio que la pantalla «Ejercicio fiscal», con sus cajones, el 25 %, el
+    arrastre de los saldos apuntados y la pérdida diferida. Las claves de antes
+    (`qty`, `result`, `tax`…) se conservan, con el mismo significado, y se
+    derivan de esa diferencia; el detalle va en `simulacion` y `escenarios`.
+
+    `other_gains` son ganancias del año FUERA de este libro (las del libro ya
+    están en el ejercicio). `pending_losses`, si se pasa, sustituye a los
+    saldos apuntados por un único saldo «sin año» de ese importe.
+    `date` y `date2` fijan las dos fechas a comparar; por defecto, hoy y el 1
+    de enero siguiente.
     """
     tk = (request.args.get("ticker") or "").strip().upper()
     if not tk:
@@ -3685,8 +3670,6 @@ def api_cartera_simular_venta():
     if not pos.get("valued"):
         return jsonify({"error": f"esa posición no se puede valorar: {pos.get('why')}"}), 422
 
-    lots = [[l["qty"], l["unit_cost"], l["date"]] for l in (pos.get("lots") or [])]
-
     def num(name, defecto=None):
         v = _num(request.args.get(name))
         return defecto if v is None else v
@@ -3698,48 +3681,85 @@ def api_cartera_simular_venta():
         # Un importe no es una orden: el precio al que se ejecutaría no lo sabe
         # nadie todavía.
         qty = (importe / pos["last"]) if (importe and pos.get("last")) else pos["qty"]
-    # NO se recorta a lo que hay. `simulate_sale` ya calcula sobre los títulos
-    # que existen y devuelve cuántos faltaban; recortar aquí borraría ese dato y
-    # la pantalla contestaría a una pregunta distinta de la que se hizo, sin
-    # decirlo. Pedir 999 cuando hay 9 tiene que verse.
+    # NO se recorta a lo que hay: el simulador calcula sobre los títulos que
+    # existen y devuelve cuántos faltaban. Pedir 999 cuando hay 9 tiene que verse.
     qty = max(0.0, float(qty))
 
-    year = int(str(pd.Timestamp.today().normalize())[:4])
+    hoy = str(pd.Timestamp.today().normalize())[:10]
+    fechas = []
+    for k in ("date", "date2"):
+        raw = (request.args.get(k) or "").strip()
+        if raw:
+            try:
+                fechas.append(datetime.date.fromisoformat(raw[:10]).isoformat())
+            except ValueError:
+                return jsonify({"error": f"«{k}» no es una fecha AAAA-MM-DD"}), 400
+    fechas = fechas or [hoy]
+    year = int(fechas[0][:4])
+
+    movs = p["movements"]
+    extra = list(_CUENTA_FE.calcular(_irpf_cuenta_eventos())["hechos"])
     ya = num("other_gains")
     auto = ya is None
-    if auto:
-        try:
-            ya = max(0.0, _realized_this_year(p["movements"], year))
-        except Exception:
-            ya = 0.0
+    if not auto and ya > 0:
+        extra.append(_irpf_hecho_externo(year, ya))
     guardadas = _minusvalias_guardadas(year)
-    pendientes = num("pending_losses", guardadas)
+    pend = num("pending_losses")
+    if pend is not None:
+        saldos = [{"id": None, "ano_origen": None, "cajon": "ganancias",
+                   "importe": max(0.0, pend), "nota": "simulación"}] if pend > 0 else []
+    else:
+        saldos = _irpf_saldos()
+        if not saldos and guardadas > 0:
+            # Migración aún no hecha: el número del plan sigue mandando.
+            saldos = [{"id": None, "ano_origen": None, "cajon": "ganancias",
+                       "importe": guardadas, "nota": "plan"}]
 
-    sim = _simulate_sale(lots, qty, pos["last"], fee=num("fee", 0.0),
-                         fx=pos.get("fx") or 1.0,
-                         other_gains=ya, pending_losses=pendientes)
+    c = _irpf_comparar(movs, _Market(), fechas=fechas, ticker=tk, qty=qty,
+                       price=pos["last"], fee=num("fee", 0.0), hoy=hoy,
+                       saldos=saldos, extra=extra)
+    s = c["escenarios"][0]
+    ex, est = s["exacto"], s["estimacion"]
+    res = ex["resultado"]
+    tax = est["cuota"]["total"]["diferencia"]
+    usadas = sum(max(0.0, a["diferencia"] or 0.0) for a in s["arrastre"]["aplicado"])
+    quedan = sum(x["despues"] or 0.0 for x in s["arrastre"]["pendientes"])
+    g_antes = s["exacto"]["cajones"]["ganancias"]["antes"]
 
-    # La regla de los dos meses: sólo se puede mirar hacia ATRÁS, a lo que ya
-    # está apuntado. Si va a haber recompra mañana, este programa no lo sabe.
-    compras = [m["date"] for m in p["movements"]
+    # La regla de los dos meses mirando a lo apuntado: el aviso de siempre. El
+    # cálculo completo (lo que de verdad se difiere) va en `simulacion`.
+    compras = [m["date"] for m in movs
                if m["ticker"] == tk and m["side"] == "buy" and m.get("date")]
-    hoy = str(pd.Timestamp.today().normalize())[:10]
-    # Cotizado o no lo decide `instrument_kind`, que es donde vive la regla.
-    # Una copia aquí se desviaba: `0P0001CLDK.F` lleva punto y SIGUE siendo un
-    # fondo no cotizado, y su ventana no es de dos meses sino de un año.
     cotiza = _instrument_kind(tk, pos.get("kind") or "") != "Fondo"
-    recompras = _repurchase_risk(hoy, compras, listed=cotiza) if sim["result"] < 0 else []
+    recompras = (_repurchase_risk(s["fecha"], compras, listed=cotiza)
+                 if res is not None and res < 0 else [])
 
     return _json_response({
-        **sim,
+        # ── claves de antes, derivadas del ejercicio con y sin la venta ──
+        "qty": ex["qty"], "short": ex["faltan"],
+        "proceeds": ex["importe"], "cost_fifo": ex["coste"], "result": res,
+        "lots": [{"qty": l["qty"], "date": l["fecha"], "cost": l["coste"],
+                  "unit_cost": (None if l["coste"] is None or not l["qty"]
+                                else round(l["coste"] / l["qty"], 4)),
+                  "partial": bool(l.get("parcial"))} for l in ex["lotes"]],
+        "losses_used": round(usadas, 2), "losses_left": round(quedan, 2),
+        "taxable_base": est["base_liquidable"]["total"]["diferencia"],
+        "tax": tax,
+        "net": None if (tax is None or ex["importe"] is None) else round(ex["importe"] - tax, 2),
+        "effective_rate": (round(tax / res * 100, 2)
+                           if (tax is not None and res is not None and res > 1e-9) else None),
+        "other_gains": round(max(0.0, g_antes or 0.0), 2),
         "ticker": tk, "name": pos.get("name") or tk, "ccy": pos.get("ccy"),
         "price": pos.get("last"), "fx": pos.get("fx"),
         "held": pos["qty"], "all_lots": pos.get("lots") or [],
-        "other_gains_auto": auto, "year": year, "brackets_year": _TRAMOS_ANO,
+        "other_gains_auto": auto, "year": year, "brackets_year": year,
         "losses_stored": round(float(guardadas), 2),
-        "loss_note": _loss_note(sim["result"]),
+        "loss_note": _loss_note(res),
         "repurchase": recompras, "listed": cotiza,
         "base": BASE_CCY,
+        # ── F8: el detalle ────────────────────────────────────────────────
+        "simulacion": s,
+        "escenarios": c["escenarios"], "diferencias": c["diferencias"],
     }, max_age=0)
 
 

@@ -124,7 +124,7 @@ Prioridad según lo que de verdad aparece en esta cartera: fondos, ETF, acciones
 - Antigüedad de 5 años y exención (R17).
 - Depende de que salga el desarrollo reglamentario del art. 95 ter.10.
 
-### F8 · Simulador avanzado (P2)
+### F8 · Simulador avanzado (P2) · hecho (T9, `cartera/irpf/simulador.py`)
 - «Si vendo X» sobre el ejercicio completo de F1–F5: muestra el efecto en el 25 %, en el arrastre, en la recompra en suspenso y en la retención.
 - Comparación de escenarios («vender en diciembre / en enero»), sin recomendar ninguno.
 

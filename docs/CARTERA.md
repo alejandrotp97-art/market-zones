@@ -156,7 +156,8 @@ cartera/parsing.py    261 líneas · texto -> dato
 cartera/positions.py  247 líneas · movimientos -> posiciones valoradas
 cartera/returns.py               · rentabilidad, riesgo, diversificación, rebalanceo
 cartera/plan.py                  · aportaciones, objetivo propio y reglas de atención
-cartera/fiscal.py                · simulador de venta: FIFO, tramos, compensación
+cartera/fiscal.py                · piezas puras de la venta por lotes (el panel ya no la usa)
+cartera/irpf/simulador.py        · «si vendo X» sobre el ejercicio completo y escenarios por fecha (F8)
 cartera/irpf/normativa.py        · escalas del ahorro por ejercicio y parámetros, con su fuente del BOE
 cartera/irpf/lotes.py            · el FIFO FISCAL: colas por ISIN -> hechos fiscales
 cartera/irpf/ejercicio.py        · ejercicio: dos cajones, compensación del 25 %, arrastre a 4 años
@@ -211,7 +212,7 @@ diferencia de `realized_fifo`.
 | GET | `/api/cartera/estado` | bloque ejecutivo, cobertura y avisos |
 | GET | `/api/cartera/aportaciones` | calendario mensual de flujos |
 | POST | `/api/cartera/plan` | objetivo propio: capital, mensual, horizonte |
-| GET | `/api/cartera/simular-venta` | «si vendo X»: FIFO exacto + impuesto estimado |
+| GET | `/api/cartera/simular-venta` | «si vendo X» sobre el ejercicio completo; `date`/`date2` comparan dos fechas |
 | GET | `/api/cartera/irpf/ejercicio` | ejercicio fiscal `?ano=AAAA` (por defecto el actual; 400 si ilegible): cajones exactos (con `gastos_deducibles`), compensación, arrastre, base y cuota estimadas; `dividendos` (retenciones españolas, deducción por doble imposición por país) y, en `estimacion`, `cuota_tras_deduccion`, `retenciones_a_cuenta` y `resultado_ahorro`; `traspasos` (origen → destino, coste trasladado, antigüedad conservada) y, en cada transmisión, `retencion_estimada` |
 | POST | `/api/cartera/traspaso` | traspaso entre IIC: `{origen, qty, destino, qty_destino, precio_destino, date, precio_origen?, note?, symbol?, symbol_destino?}`; 400 con el motivo si no es traspasable; `avisos` (fondo extranjero) en la respuesta |
 | POST | `/api/cartera/irpf/saldos` | alta (`{ano_origen, cajon, importe, nota}`), cambio (`+id`) o baja (`{id, delete: true}`; 404 si el id no existe) de un saldo pendiente |
@@ -733,6 +734,32 @@ Reglas y fuentes en `docs/PLAN_FISCALIDAD.md` (R2–R5 y R7).
     9, reducciones de capital dentro, la cuenta «Reinversión» (DA 66ª) y la
     exportación CSV, que no lleva `cuenta`. Una adquisición dentro en la
     ventana de una pérdida de fuera solo avisa (¿alcanza el art. 33.5?).
+- **Simulador «si vendo X» (F8, `cartera/irpf/simulador.py`).** No tiene
+  aritmética propia: añade la venta hipotética al libro (id mayor que todos,
+  así va la última de su día) y corre `hechos_fiscales` → `ejercicio` sin ella
+  y con ella. Enseña la diferencia: lotes gastados por ISIN (`parcial` si del
+  lote quedan títulos), resultado y computable, los dos cajones, la
+  compensación del 25 %, qué saldos pendientes se aplican y cuáles siguen
+  caducando al cierre, la ventana de valores homogéneos (lo que ya se difiere
+  con lo apuntado y el día D hasta el que una adquisición diferiría el resto),
+  la retención estimada (19 % de la ganancia en el reembolso de un fondo,
+  ninguna en un ETF ni en cripto; otro valor, `null` con su `why`) y, bajo
+  `estimacion`, base liquidable, cuota estatal y autonómica, deducción por
+  doble imposición y cuota tras ella. Cada importe es `{antes, despues,
+  diferencia}`; sin uno de los dos, la diferencia es `null`.
+  - Escenarios: `comparar` corre la misma operación en dos fechas (por
+    defecto, la elegida y el 1 de enero siguiente) y `diferencias` dice en
+    frases en qué difieren —la cuota, un saldo que caduca al cierre, los saldos
+    aplicados, el día D— sin elegir ninguno: el test de `tests/test_plan.py`
+    prohíbe también «mejor» y «peor». Un ejercicio sin escala (2027 hoy) deja
+    su cuota en `null`, nunca la del año anterior.
+  - La ruta conserva sus claves (`qty`, `short`, `result`, `lots`, `tax`,
+    `taxable_base`, `losses_used`…) derivadas de esa diferencia, y añade
+    `simulacion`, `escenarios` y `diferencias`. Dos cambios de significado,
+    medidos: `other_gains` son ahora las ganancias del año **fuera** del libro
+    (las del libro ya están en el ejercicio), y `pending_losses`, si se pasa,
+    sustituye a los saldos apuntados por uno «sin año». Sin él, el simulador
+    consume los saldos fechados de `irpf_saldos_pendientes` (aviso de L7).
 - **Lo exacto y lo estimado, separados**: los cajones salen del libro; la base
   liquidable y la cuota van bajo `estimacion`, etiquetadas.
 - **`null` no es cero.** Un hecho sin cambio en euros, o sin fecha, deja el
@@ -772,8 +799,8 @@ Ordenados por lo que aportarían a quien tiene dinero dentro.
 
 1. **Aportación periódica / calendario de flujos.** No hay vista de «cuánto metí
    y cuándo». La serie de flujos ya está calculada.
-2. **Simulador fiscal «si vendo X»**. El FIFO ya está; falta la proyección de la
-   plusvalía y la compensación de minusvalías.
+2. ~~**Simulador fiscal «si vendo X»**.~~ **RESUELTO (F8):** sobre el ejercicio
+   completo, con compensación, arrastre y escenarios por fecha (§6.7 bis).
 3. **Beta y correlación contra el índice**, no sólo entre posiciones.
 4. **Divisa agregada**: el reparto activo/divisa es por posición; falta la
    exposición neta por divisa de toda la cartera.
