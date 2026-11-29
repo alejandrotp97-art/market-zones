@@ -63,7 +63,7 @@ Normativa leída en el **texto consolidado del BOE**, con la «última actualiza
 2. **`null` no es cero.** Si falta una retención en origen, un país o un valor en euros, el campo es `null` con su `why` y el total del ejercicio dice que está incompleto.
 3. **Sin lenguaje de orden.** El test `test_plan.py:50` se extiende a todos los textos fiscales. Se describe «qué pasaría», nunca «qué hacer».
 4. **El FIFO vive en un solo sitio.** Todas las reglas leen de `compute()`, que se amplía. No se escribe un segundo FIFO «fiscal».
-5. **Las reglas van versionadas por ejercicio.** Cada tabla lleva su año y su fuente del BOE. Un año sin tabla da `null`, nunca la escala del año anterior.
+5. **Las reglas van versionadas por ejercicio.** Cada tabla lleva su año y su fuente del BOE. Un año sin tabla da `null`, nunca la escala del año anterior. Excepción: el ejercicio siguiente al último publicado (hoy 2027) usa el texto vigente marcado como **provisional**.
 6. **No se cierra ninguna fase sin un caso del Manual de la AEAT** reproducido en un test.
 
 ## 4. Fases

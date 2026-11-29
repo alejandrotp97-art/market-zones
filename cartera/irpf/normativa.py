@@ -8,6 +8,8 @@ Fuentes
 -------
 - 2023–2024: Ley 31/2022 (BOE-A-2022-22128), que reescribe los arts. 66
   y 76 LIRPF; el último tramo es el 14 % + 14 % por encima de 300.000 €.
+- 2027: PROVISIONAL. La escala del texto vigente rige mientras no se reforme;
+  se marca `provisional` porque una ley puede cambiarla antes del devengo.
 - 2025 en adelante: Ley 7/2024 (BOE-A-2024-26694), DF 7ª, «con efectos desde el
   1 de enero de 2025»: el último tramo pasa al 15 % + 15 %. El texto consolidado
   de la LIRPF (BOE-A-2006-20764, actualizado el 25/11/2026) no tiene cambios
@@ -30,6 +32,10 @@ class Escala:
     estatal: tuple            # ((techo | None, tipo), ...)
     autonomica: tuple
     fuente: str
+    # Un ejercicio aún no iniciado o sin cerrar: la escala es la del texto
+    # vigente hoy, que rige mientras no se reforme, pero puede cambiar antes
+    # del devengo (31-12). Se marca para que nunca se lea como cifra cerrada.
+    provisional: bool = False
 
     def total(self) -> list:
         """Tramos con el tipo total (estatal + autonómico)."""
@@ -50,6 +56,10 @@ _ESCALAS = {
     2024: Escala(2024, _2023, _2023, "Ley 31/2022, BOE-A-2022-22128 (arts. 66 y 76 LIRPF)"),
     2025: Escala(2025, _2025, _2025, f"Ley 7/2024 DF 7ª, BOE-A-2024-26694; {LIRPF} arts. 66 y 76"),
     2026: Escala(2026, _2025, _2025, f"{LIRPF} arts. 66 y 76, consolidado a 25/11/2026"),
+    2027: Escala(2027, _2025, _2025,
+                 f"PROVISIONAL: texto vigente de {LIRPF} arts. 66 y 76 (consolidado a "
+                 "25/11/2026); puede cambiar si una ley lo reforma antes del 31-12-2027",
+                 provisional=True),
 }
 
 PARAMETROS = {
@@ -87,4 +97,5 @@ def cuota_ahorro(base: float, ano: int) -> dict | None:
         return None
     est, aut = _cuota(base, e.estatal), _cuota(base, e.autonomica)
     return {"ano": e.ano, "estatal": round(est, 2), "autonomica": round(aut, 2),
-            "total": round(est + aut, 2), "fuente": e.fuente}
+            "total": round(est + aut, 2), "fuente": e.fuente,
+            "provisional": e.provisional}

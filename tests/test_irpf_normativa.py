@@ -67,3 +67,18 @@ def test_parametros_de_la_ley():
 
 def test_el_simulador_usa_la_escala_de_normativa():
     assert fiscal.TRAMOS_AHORRO_2025 == N.escala_ahorro(2025).total()
+
+
+def test_2027_existe_como_provisional_con_la_escala_vigente():
+    e = N.escala_ahorro(2027)
+    assert e is not None and e.provisional is True
+    assert e.total() == N.escala_ahorro(2026).total()
+    assert "provisional" in e.fuente.lower()
+    c = N.cuota_ahorro(60000.0, 2027)
+    assert c["provisional"] is True and c["total"] == N.cuota_ahorro(60000.0, 2026)["total"]
+
+
+def test_los_anos_publicados_no_son_provisionales():
+    for ano in (2023, 2024, 2025, 2026):
+        assert N.escala_ahorro(ano).provisional is False
+        assert N.cuota_ahorro(1000.0, ano)["provisional"] is False
