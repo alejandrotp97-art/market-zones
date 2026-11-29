@@ -28,11 +28,13 @@ que falta.
 """
 from __future__ import annotations
 
+from .irpf.normativa import escala_ahorro
+
 # Tramos estatales de la BASE DEL AHORRO del IRPF. Van con su año porque
 # cambian, y entran por parámetro para que una reforma se arregle sin tocar la
 # aritmética. Cada tramo es (techo, tipo); el último techo es None.
-TRAMOS_AHORRO_2025 = [(6000.0, 0.19), (50000.0, 0.21), (200000.0, 0.23),
-                      (300000.0, 0.27), (None, 0.30)]
+# La escala vive en `irpf.normativa`, con su fuente del BOE y su año.
+TRAMOS_AHORRO_2025 = escala_ahorro(2025).total()
 TRAMOS_ANO = 2025
 
 # Recompra dentro de este plazo y la pérdida NO se puede compensar todavía

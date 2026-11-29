@@ -1,0 +1,46 @@
+# Fiscalidad avanzada de la Cartera (IRPF, base del ahorro)
+
+Objetivo: implementar las fases F0–F8 de `docs/PLAN_FISCALIDAD.md`. Rama `feat/fiscalidad-avanzada`. Entrega: `ask-on-risk` (el troceo en PR se decide antes de abrir ninguno). Tests: `.venv/bin/python -m pytest -q` con `MZ_NO_NETWORK=1`, más `.venv/bin/ruff check .`.
+
+## Specs
+
+El detalle normativo (reglas R1–R17, invariantes §3, fases §4) está en `docs/PLAN_FISCALIDAD.md` y forma parte de esta especificación: hay que leerlo entero antes de escribir.
+
+- **S0 — Invariantes** (plan §3). Lo exacto y lo estimado van separados. `null` nunca es cero. Ningún texto fiscal usa lenguaje de orden: el test `tests/test_plan.py:50` se extiende a estos textos. Todo lo fiscal sale de un solo FIFO. Las reglas van por ejercicio. Cada regla tiene un test con un caso numérico.
+- **S1 — F0.** Escalas del ahorro por ejercicio (2024, 2025, 2026), cada una con su fuente del BOE y la parte estatal y autonómica por separado, más los parámetros (25 %, 4 años, ventanas de recompra, umbrales 720/721). Un año sin tabla devuelve `None`.
+- **S2 — F1.** FIFO por valores homogéneos, por ISIN y no por ticker. Literal del plan: «dos compras del mismo ISIN en dos MIC, una venta en el segundo, y debe gastarse el lote más antiguo, aunque esté en el primero». Un ticker sin ISIN conserva su cola y se marca «homogeneidad sin confirmar».
+  - Ejercicio fiscal: dos cajones (R2), compensación del 25 % (R3) y arrastre a 4 años por año de origen y cajón (R4), en una tabla que sustituye a `portfolio_goal.pending_losses`.
+  - Migración: el valor antiguo pasa a «sin año» y se avisa, con copia de seguridad antes.
+  - Pantalla y API «Ejercicio 20XX».
+- **S3 — F2.** Recompra (R7) en las dos direcciones, ±2 meses para cotizados y ±1 año para no cotizados. La pérdida diferida queda asociada al lote recomprado y se integra cuando el FIFO llega a ese lote al vender; si se vende en parte, en la parte proporcional. Mientras la ventana siga abierta, la pérdida se muestra «en suspenso hasta el día D».
+- **S4 — F3.** El dividendo guarda bruto, retención en origen, país y retención española. Las columnas nuevas quedan en `null` en lo ya apuntado. Deducción por doble imposición (R11), con una tabla de convenios marcada como pendiente de verificar. Gasto deducible de custodia y administración (R10).
+- **S5 — F4.** `side = transfer`, que hereda los lotes. Literal del plan: «entran en la cola del destino en su posición por fecha original, sin reordenarse ni ponerse al final». Se rechaza si el origen o el destino es un ETF. Retención informativa del 19 % en los reembolsos.
+- **S6 — F5.** OKX desdobla cada par en dos transmisiones valoradas en EUR. Literal del plan: «Una cola FIFO por criptomoneda, no por par». Staking y airdrop entran como ingreso con «clasificación sin confirmar». Saldo a 31-12 por custodio.
+- **S7 — F6.** Vigilancia del 720 y el 721 (R16), sin calcular sanciones. Donación (ganancia sí, pérdida 0) y herencia (R14). Derechos de suscripción y acciones liberadas (R13). Abatimiento (R15) solo si hay lotes anteriores a 1995.
+- **S8 — F7.** La Cuenta Financia Europa como subcartera no homogénea: límite de 150k €, 5 años y exención del 100 % hasta 10k € y del 20 % del resto.
+- **S9 — F8.** Simulador sobre el ejercicio completo y comparación de escenarios, sin recomendar ninguno.
+
+## Tasks
+
+| ID | Specs | Ruta | Estado | Commit |
+|---|---|---|---|---|
+| T0 | plan + este documento | inline | hecho | — |
+| T1 | S0, S1 | inline | hecho (RED→GREEN, 11 tests) | ver git log |
+| T2 | S0, S2 | delegado (contexto) | pendiente | |
+| T3 | S0, S3 | delegado (contexto) | pendiente | |
+| T4 | S0, S4 | delegado (contexto) | pendiente | |
+| T5 | S0, S5 | delegado (contexto) | pendiente | |
+| T6 | S0, S6 | delegado (contexto) | pendiente | |
+| T7 | S0, S7 | delegado (contexto) | pendiente | |
+| T8 | S0, S8 | delegado (contexto) | pendiente | |
+| T9 | S0, S9 | delegado (contexto) | pendiente | |
+
+Ruta: el padre escribe T1. De T2 en adelante va un escritor acotado por tarea, en serie (todas tocan el motor FIFO y el esquema, así que no pueden ir en paralelo). Motivo: el respaldo de contexto del padre; nueve fases con interfaz no caben en un solo hilo. El padre se queda git, el diff contra la superficie permitida y una comprobación propia por tarea.
+
+## Log
+
+- **L1** (2026-11-29, usuario): «En la cartera vamos a meter un apartado más avanzado de fiscalidad, coge la normativa actual del mismo BOE y analizala junto con las sentencias que estimes oportunas. y crea un plan para el desarrollo»
+- **L2** (usuario): «Tienes en cuenta el metodo FIFO?» → «Sí, mételo en el plan» (FIFO por ISIN, traspasos, recompra y cripto, añadidos al plan).
+- **L3** (usuario): «Comienza con todos»
+- **L4** Decisión: el motor fiscal vive en un paquete puro, `cartera/irpf/`, que es el ÚNICO FIFO fiscal. `compute()` mantiene `realized_fifo` por ticker para la vista de cartera, y un test de identidad fija que los dos coinciden cuando cada ISIN tiene un solo ticker. Así se evita reescribir el motor de valoración, que alimenta todo el panel.
+- **L5** Riesgo: alto en T2, T4, T5 y T6 (formato de datos guardados e importación). Copia de seguridad antes de cada migración y verificador independiente al final de la feature.
