@@ -28,6 +28,7 @@ que falta.
 """
 from __future__ import annotations
 
+from .irpf.lotes import dentro_de_ventana
 from .irpf.normativa import escala_ahorro
 
 # Tramos estatales de la BASE DEL AHORRO del IRPF. Van con su año porque
@@ -36,13 +37,6 @@ from .irpf.normativa import escala_ahorro
 # La escala vive en `irpf.normativa`, con su fuente del BOE y su año.
 TRAMOS_AHORRO_2025 = escala_ahorro(2025).total()
 TRAMOS_ANO = 2025
-
-# Recompra dentro de este plazo y la pérdida NO se puede compensar todavía
-# (la «regla de los dos meses» para valores cotizados; en no cotizados es un
-# año). No se aplica sola: se avisa, porque el programa no sabe si vas a
-# recomprar mañana.
-RECOMPRA_DIAS_COTIZADO = 60
-RECOMPRA_DIAS_NO_COTIZADO = 365
 
 
 def fifo_preview(lots, qty):
@@ -165,10 +159,13 @@ def repurchase_risk(sell_date, buy_dates, listed=True):
     de los dos meses anteriores o posteriores (un año si no cotiza). Este módulo
     sólo puede mirar hacia ATRÁS —lo que ya está apuntado—; hacia delante no
     sabe si vas a recomprar, y por eso avisa en vez de decidir.
+
+    La ventana es la del motor fiscal (`irpf.lotes.ventana`, meses de fecha a
+    fecha): una sola regla para el aviso y para el ejercicio. Antes eran 60 y
+    365 días, que no coinciden con «dos meses» ni con «un año» según el mes.
     """
     if not sell_date or not buy_dates:
         return []
-    dias = RECOMPRA_DIAS_COTIZADO if listed else RECOMPRA_DIAS_NO_COTIZADO
     from datetime import date
 
     def parse(s):
@@ -186,7 +183,6 @@ def repurchase_risk(sell_date, buy_dates, listed=True):
         f = parse(b)
         if f is None:
             continue
-        delta = abs((v - f).days)
-        if delta <= dias:
-            cerca.append({"date": str(b)[:10], "days": delta})
+        if dentro_de_ventana(v.isoformat(), f.isoformat(), listed):
+            cerca.append({"date": str(b)[:10], "days": abs((v - f).days)})
     return sorted(cerca, key=lambda x: x["days"])

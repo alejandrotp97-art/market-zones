@@ -553,3 +553,12 @@ def test_las_cajas_de_dentro_comparten_una_sola_rejilla():
     assert "padding:0 15px" in _regla(css, ".cart-hero")
     # Tres cajas sobre cuatro columnas: la última se lleva las dos que sobran.
     assert "span 2" in _regla(css, ".perf-grid>*:last-child")
+
+
+def test_quitar_un_saldo_fiscal_que_falla_lo_dice(cli):
+    """Revisión L7: el borrado ignoraba la respuesta y repintaba como si se
+    hubiera quitado. Ahora mira `r.ok` y escribe el error, como el alta."""
+    js = _estatico("cartera.js")
+    trozo = _bloque(js, '$("irpf").querySelectorAll("[data-irpf-del]")')
+    assert "if (!r.ok)" in trozo and 'irpf-f-msg' in trozo and "j.error" in trozo
+    assert trozo.index("if (!r.ok)") < trozo.index("loadIrpf()")

@@ -18,13 +18,94 @@ odd/tasks/fiscalidad-avanzada.md); un test de identidad fija que coincide con
 Las cifras en euros siguen la regla de `compute()`: el cambio del día de cada
 movimiento, por `positions.fx_lookup`. Si falta, el campo es None con su `why`
 y nunca un cero.
+
+Pérdida diferida (R7, art. 33.5 f y g; fase F2 del plan)
+--------------------------------------------------------
+Una pérdida no se computa si se adquieren valores homogéneos (la misma clave
+de cola) dentro de la ventana: dos meses antes o después de la transmisión si
+cotizan, un año si no (los fondos `0P…`, según `instrument_kind`). Cuenta lo
+adquirido ANTES que sigue en el patrimonio tras la transmisión —un lote que la
+propia transmisión gasta ya no está— y lo adquirido DESPUÉS, hasta el día D.
+
+- Se difiere solo la parte de la pérdida que corresponde a los títulos
+  adquiridos de nuevo (criterio de la AEAT): 40 de 100 difieren 40/100.
+- Lo diferido se ata al lote adquirido y se integra cuando el FIFO llega a ese
+  lote al transmitir; si se transmite en parte, la parte proporcional.
+- Una misma adquisición difiere una sola pérdida; si hay varias pendientes de
+  ventana, se atienden de la más antigua a la más reciente.
+- Las ganancias no se difieren nunca.
+
+Cada transmisión lleva `resultado` (el de la operación, sin tocar) y
+`computable` (lo que integra su año: el resultado menos lo diferido, más lo
+diferido de otras transmisiones que esta trae de vuelta).
 """
 from __future__ import annotations
 
-from ..parsing import FAR_FUTURE, symbol_isin
+import calendar
+import datetime
+
+from ..parsing import FAR_FUTURE, instrument_kind, symbol_isin
 from ..positions import fx_lookup
+from .normativa import PARAMETROS
 
 _EPS = 1e-9
+
+
+def sumar_meses(fecha: str, meses: int) -> str:
+    """`fecha` (AAAA-MM-DD) más `meses` meses, de fecha a fecha.
+
+    Es el cómputo civil de los plazos por meses (art. 5 del Código Civil): el
+    mismo día del mes de destino, y si ese día no existe, el último del mes.
+    Así el 31-03 menos dos meses es el 31-01, y el 31-12 más dos el 28-02 (29
+    en bisiesto). Contar 60 días daría ventanas distintas según el mes.
+    """
+    y, m, d = (int(x) for x in str(fecha)[:10].split("-"))
+    y2, m0 = divmod(y * 12 + (m - 1) + int(meses), 12)
+    ultimo = calendar.monthrange(y2, m0 + 1)[1]
+    return f"{y2:04d}-{m0 + 1:02d}-{min(d, ultimo):02d}"
+
+
+def _fecha_valida(fecha) -> str | None:
+    try:
+        return datetime.date.fromisoformat(str(fecha)[:10]).isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+def ventana(fecha_transmision, cotiza: bool = True):
+    """`(desde, hasta)` de la ventana de R7, ambos días incluidos, o None."""
+    f = _fecha_valida(fecha_transmision)
+    if f is None:
+        return None
+    n = PARAMETROS["recompra_meses_cotizado" if cotiza else "recompra_meses_no_cotizado"]
+    return sumar_meses(f, -n), sumar_meses(f, n)
+
+
+def dentro_de_ventana(fecha_transmision, fecha_adquisicion, cotiza: bool = True) -> bool:
+    """Si una adquisición cae en la ventana de R7 de esa transmisión."""
+    v, a = ventana(fecha_transmision, cotiza), _fecha_valida(fecha_adquisicion)
+    return v is not None and a is not None and v[0] <= a <= v[1]
+
+
+def cotiza(ticker: str, kind: str = "") -> bool:
+    """Cotizado o no lo decide `instrument_kind`: un `0P…` es un fondo."""
+    return instrument_kind(ticker, kind or "") != "Fondo"
+
+
+def _diferir(h, lote, k, por_titulo):
+    """Ata al `lote` la pérdida de `k` títulos de la transmisión `h`."""
+    imp = por_titulo * k
+    lote["libre"] -= k
+    lote["diferidas"].append({"importe": imp, "id_origen": h["id_movimiento"],
+                              "fecha_origen": h["fecha"], "hasta": h["ventana_hasta"]})
+    d = h["perdida_diferida"] or {"importe": 0.0, "qty": 0.0,
+                                  "hasta": h["ventana_hasta"], "lotes": []}
+    d["importe"] += imp
+    d["qty"] += k
+    d["lotes"].append({"id_movimiento": lote["id"], "fecha": lote["fecha"],
+                       "ticker": lote["ticker"], "qty": k, "importe": imp})
+    h["perdida_diferida"] = d
+    h["computable"] -= imp
 
 
 def clave_homogenea(ticker: str) -> tuple[str, str]:
@@ -58,6 +139,8 @@ def hechos_fiscales(movs, market) -> list[dict]:
     ccy, fx_on = fx_lookup(market, tickers)
 
     colas: dict[str, list[dict]] = {}
+    # Pérdidas con parte sin cubrir y la ventana aún abierta hacia delante.
+    abiertas: dict[str, list[dict]] = {}
     hechos: list[dict] = []
     # El mismo orden que `compute()`: sin fecha al final, y a igualdad de fecha
     # por id. Si el orden difiriera, el lote «más antiguo» también.
@@ -97,7 +180,18 @@ def hechos_fiscales(movs, market) -> list[dict]:
             # euros es None, y cualquier transmisión que lo gaste lo hereda.
             unit = ((q * px + fee) * rate / q) if (rate is not None and q > 1e-12) else (
                 0.0 if rate is not None else None)
-            cola.append({"qty": q, "unit": unit, "fecha": fecha or None, "ticker": t})
+            lote = {"qty": q, "unit": unit, "fecha": fecha or None, "ticker": t,
+                    "id": m["id"], "libre": q, "diferidas": []}
+            cola.append(lote)
+            f = _fecha_valida(fecha)
+            pend = abiertas.get(clave, [])
+            if f is not None:
+                pend[:] = [p for p in pend if p["hasta"] >= f and p["qty"] > _EPS]
+                for p in pend:
+                    k = min(p["qty"], lote["libre"])
+                    if k > _EPS:
+                        _diferir(p["hecho"], lote, k, p["por_titulo"])
+                        p["qty"] -= k
             continue
 
         # Transmisión. Igual que en `compute()`: nunca más títulos de los que
@@ -105,7 +199,7 @@ def hechos_fiscales(movs, market) -> list[dict]:
         # datos y deja el resultado sin calcular.
         held = sum(l["qty"] for l in cola)
         sell = min(q, held) if held > _EPS else 0.0
-        gastados, coste, sin_coste = [], 0.0, False
+        gastados, coste, sin_coste, integradas = [], 0.0, False, []
         left = sell
         while left > 1e-12 and cola:
             lote = cola[0]
@@ -116,7 +210,20 @@ def hechos_fiscales(movs, market) -> list[dict]:
                 coste += take * lote["unit"]
             gastados.append({"qty": take, "fecha": lote["fecha"], "ticker": lote["ticker"],
                              "coste": (None if lote["unit"] is None else take * lote["unit"])})
+            # Lo diferido viaja con el lote: sale en la proporción de títulos
+            # que salen de él.
+            frac = take / lote["qty"]
+            for e in lote["diferidas"]:
+                parte = e["importe"] * frac
+                e["importe"] -= parte
+                integradas.append({"importe": parte, "qty": take,
+                                   "id_origen": e["id_origen"],
+                                   "fecha_origen": e["fecha_origen"],
+                                   "lote": {"id_movimiento": lote["id"],
+                                            "fecha": lote["fecha"],
+                                            "ticker": lote["ticker"]}})
             lote["qty"] -= take
+            lote["libre"] = min(lote["libre"], lote["qty"])
             left -= take
             if lote["qty"] <= 1e-12:
                 cola.pop(0)
@@ -128,10 +235,30 @@ def hechos_fiscales(movs, market) -> list[dict]:
                "un lote sin tipo de cambio en su fecha de adquisición" if sin_coste else None)
         coste_out = None if (sin_coste or sobrevendido > _EPS) else coste
         resultado = (importe - coste_out) if (why is None) else None
-        hechos.append({**base, "tipo": "transmision", "qty": sell,
-                       "sobrevendido": sobrevendido, "lotes": gastados,
-                       "coste": coste_out, "importe": importe,
-                       "resultado": resultado, "why": why})
+        integrado = sum(i["importe"] for i in integradas)
+        h = {**base, "tipo": "transmision", "qty": sell,
+             "sobrevendido": sobrevendido, "lotes": gastados,
+             "coste": coste_out, "importe": importe, "resultado": resultado,
+             "computable": None if resultado is None else resultado + integrado,
+             "perdida_diferida": None, "perdida_integrada": integradas,
+             "ventana_hasta": None, "why": why}
+        hechos.append(h)
+        v = ventana(fecha, cotiza(t, m.get("kind"))) if (
+            resultado is not None and resultado < -_EPS and sell > _EPS) else None
+        if v is not None:
+            h["ventana_hasta"] = v[1]
+            por_titulo, falta = resultado / sell, sell
+            # Hacia atrás: lo adquirido en la ventana que sigue en la cola.
+            for lote in cola:
+                if falta <= _EPS:
+                    break
+                if lote["fecha"] and v[0] <= lote["fecha"][:10] and lote["libre"] > _EPS:
+                    k = min(falta, lote["libre"])
+                    _diferir(h, lote, k, por_titulo)
+                    falta -= k
+            if falta > _EPS:
+                abiertas.setdefault(clave, []).append(
+                    {"hecho": h, "qty": falta, "por_titulo": por_titulo, "hasta": v[1]})
     return hechos
 
 
@@ -145,8 +272,8 @@ def publicar(h: dict) -> dict:
         return None if x is None else round(x, d)
 
     out = {k: v for k, v in h.items() if k != "lotes"}
-    for k in ("coste", "importe", "resultado", "bruto", "retencion", "gastos",
-              "rendimiento", "cobrado"):
+    for k in ("coste", "importe", "resultado", "computable", "bruto", "retencion",
+              "gastos", "rendimiento", "cobrado"):
         if k in out:
             out[k] = r(out[k])
     for k in ("qty", "sobrevendido"):
@@ -155,4 +282,13 @@ def publicar(h: dict) -> dict:
     if "lotes" in h:
         out["lotes"] = [{**l, "qty": r(l["qty"], 6), "coste": r(l["coste"])}
                         for l in h["lotes"]]
+    d = h.get("perdida_diferida")
+    if d:
+        out["perdida_diferida"] = {
+            **d, "importe": r(d["importe"]), "qty": r(d["qty"], 6),
+            "lotes": [{**l, "qty": r(l["qty"], 6), "importe": r(l["importe"])}
+                      for l in d["lotes"]]}
+    if "perdida_integrada" in h:
+        out["perdida_integrada"] = [{**i, "importe": r(i["importe"]), "qty": r(i["qty"], 6)}
+                                    for i in h["perdida_integrada"]]
     return out

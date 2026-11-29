@@ -1153,29 +1153,57 @@ def _migrar_minusvalias_pendientes(c):
     ponga fecha. La columna vieja NO se borra: una copia restaurada o una
     versión anterior del panel la siguen leyendo.
 
-    Si la copia falla, no se escribe nada y se reintenta en la próxima
-    conexión: migrar datos guardados sin copia es justo lo que no se hace.
-    Lo normal —sin número viejo o ya migrado— son dos consultas que no
-    encuentran nada.
+    Si la copia falla, no se escribe nada: migrar datos guardados sin copia es
+    justo lo que no se hace. Y no se reintenta en cada conexión del mismo
+    proceso —cada petición abre una, y una copia que falló seguirá fallando—:
+    se apunta el libro en `_MIGRACION_SIN_COPIA`, se avisa una vez por stderr y
+    se vuelve a intentar al reiniciar el panel.
+
+    Todo va en UNA transacción `BEGIN IMMEDIATE`, con la marca comprobada
+    DENTRO: dos conexiones a la vez no pueden pasar las dos el «¿ya está
+    migrado?» y escribir el saldo dos veces. Lo normal —ya migrado— es una
+    consulta sin bloqueo que no encuentra nada.
     """
-    if c.execute("SELECT 1 FROM data_migrations WHERE nombre='pending_losses'").fetchone():
+    if CARTERA_DB in _MIGRACION_SIN_COPIA:
         return
-    row = c.execute("SELECT pending_losses FROM portfolio_goal WHERE id=1").fetchone()
-    viejo = float(row[0]) if row and row[0] else 0.0
-    if viejo <= 0:
+    sql_marca = "SELECT 1 FROM data_migrations WHERE nombre='pending_losses'"
+    if c.execute(sql_marca).fetchone():
         return
     try:
-        import backup_cartera as _bk
-        rc = _bk.make_backup(CARTERA_DB, _backup_dir(), quiet=True)
-    except Exception:
-        rc = 1
-    if rc == 1:
-        return
-    c.execute("INSERT INTO irpf_saldos_pendientes(ano_origen, cajon, importe, origen, nota) "
-              "VALUES(NULL, 'ganancias', ?, 'migracion', ?)",
-              (viejo, "minusvalías pendientes del plan, sin año de origen"))
-    c.execute("INSERT INTO data_migrations(nombre) VALUES('pending_losses')")
-    c.commit()
+        c.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError:
+        return          # otra conexión está escribiendo: la próxima lo verá
+    try:
+        if c.execute(sql_marca).fetchone():
+            return
+        row = c.execute("SELECT pending_losses FROM portfolio_goal WHERE id=1").fetchone()
+        viejo = float(row[0]) if row and row[0] else 0.0
+        if viejo <= 0:
+            return
+        try:
+            import backup_cartera as _bk
+            rc = _bk.make_backup(CARTERA_DB, _backup_dir(), quiet=True)
+        except Exception as e:
+            print(f"migración pending_losses: copia fallida: {e}", file=sys.stderr)
+            rc = 1
+        if rc == 1:
+            _MIGRACION_SIN_COPIA.add(CARTERA_DB)
+            print(f"migración pending_losses: sin copia de {CARTERA_DB}, no se migra "
+                  "hasta reiniciar el panel", file=sys.stderr)
+            return
+        c.execute("INSERT INTO irpf_saldos_pendientes(ano_origen, cajon, importe, origen, nota) "
+                  "VALUES(NULL, 'ganancias', ?, 'migracion', ?)",
+                  (viejo, "minusvalías pendientes del plan, sin año de origen"))
+        c.execute("INSERT INTO data_migrations(nombre) VALUES('pending_losses')")
+        c.commit()
+    finally:
+        if c.in_transaction:
+            c.rollback()
+
+
+# Libros cuya copia previa a la migración falló en este proceso: no se reintenta
+# en cada conexión (ver `_migrar_minusvalias_pendientes`).
+_MIGRACION_SIN_COPIA: set[str] = set()
 
 
 def _reflejar_minusvalias_del_plan(c, valor):
@@ -3431,7 +3459,9 @@ def api_cartera_irpf_ejercicio():
     movs = _cartera_payload()["movements"]
     hechos = _hechos_fiscales(movs, _Market())
     saldos = _irpf_saldos()
-    e = _irpf_ejercicio(hechos, ano, saldos)
+    # `hoy` decide qué ventanas de la pérdida diferida (R7) siguen abiertas.
+    e = _irpf_ejercicio(hechos, ano, saldos,
+                        hoy=str(pd.Timestamp.today().normalize())[:10])
     del_ano = [_hecho_publico(h) for h in hechos if h.get("ano") == ano]
     return _json_response({
         **e,
@@ -3459,7 +3489,9 @@ def api_cartera_irpf_saldos():
         if sid is None:
             return jsonify({"error": "falta el «id» del saldo"}), 400
         with _cartera_conn() as c:
-            c.execute("DELETE FROM irpf_saldos_pendientes WHERE id=?", (int(sid),))
+            if not c.execute("DELETE FROM irpf_saldos_pendientes WHERE id=?",
+                             (int(sid),)).rowcount:
+                return jsonify({"error": "no hay ningún saldo con ese «id»"}), 404
         return jsonify({"saldos": _irpf_saldos()})
 
     hoy = int(str(pd.Timestamp.today().normalize())[:4])

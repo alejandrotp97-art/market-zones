@@ -200,3 +200,61 @@ def test_ningun_texto_de_las_rutas_fiscales_es_una_orden(libro):
     assert "sin año" in texto
     for verbo in VERBOS_DE_ORDEN:
         assert verbo not in texto, f"aparece «{verbo}»"
+
+
+# ── avisos de la revisión de T1+T2 (L7) ──────────────────────────────────
+def test_si_la_copia_falla_no_se_reintenta_en_cada_conexion(libro, monkeypatch):
+    """Una copia que falla una vez fallará en la siguiente conexión también:
+    reintentarla en cada petición solo multiplica el coste. Se intenta una vez
+    por proceso y libro, y sin copia sigue sin migrarse."""
+    llamadas = []
+    monkeypatch.setattr(backup_cartera, "make_backup",
+                        lambda *a, **k: llamadas.append(a) or 1)
+    _libro_viejo(D.CARTERA_DB, 100.0)
+    for _ in range(3):
+        D._cartera_conn().close()
+    assert len(llamadas) == 1 and _saldos(D.CARTERA_DB) == []
+
+
+def test_la_migracion_retiene_el_bloqueo_de_escritura_hasta_terminar(libro, monkeypatch):
+    """Dos conexiones a la vez no pueden migrar las dos: mientras una copia y
+    escribe, la otra no puede abrir una transacción de escritura."""
+    bloqueada = []
+
+    def copia(db, *a, **k):
+        otra = sqlite3.connect(db, timeout=0)
+        try:
+            otra.execute("BEGIN IMMEDIATE")
+            bloqueada.append(False)
+            otra.rollback()
+        except sqlite3.OperationalError:
+            bloqueada.append(True)
+        finally:
+            otra.close()
+        return 0
+
+    monkeypatch.setattr(backup_cartera, "make_backup", copia)
+    _libro_viejo(D.CARTERA_DB, 100.0)
+    D._cartera_conn().close()
+    assert bloqueada == [True]
+    assert len(_saldos(D.CARTERA_DB)) == 1
+
+
+def test_borrar_un_saldo_que_no_existe_es_404(libro):
+    r = libro.post("/api/cartera/irpf/saldos", json={"id": 999, "delete": True}, headers=H)
+    assert r.status_code == 404
+
+
+def test_el_ejercicio_publica_las_perdidas_en_suspenso(libro):
+    _post(libro, ticker="IE00B4L5Y983.DE", side="buy", quantity=10, price=100,
+          date="2025-01-10", symbol=True)
+    _post(libro, ticker="IE00B4L5Y983.DE", side="sell", quantity=10, price=50,
+          date="2025-03-10", symbol=True)
+    _post(libro, ticker="IE00B4L5Y983.DE", side="buy", quantity=10, price=60,
+          date="2025-04-10", symbol=True)
+    d = libro.get("/api/cartera/irpf/ejercicio?ano=2025").get_json()
+    assert d["exacto"]["ganancias"]["saldo"] == 0.0
+    (s,) = d["diferidas"]["en_suspenso"]
+    assert (s["importe"], s["hasta"], s["clave"]) == (-500.0, "2025-05-10", "IE00B4L5Y983")
+    (t,) = d["transmisiones"]
+    assert t["perdida_diferida"]["importe"] == -500.0 and t["computable"] == 0.0

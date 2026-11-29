@@ -28,6 +28,12 @@ SUPUESTOS (marcados como tales en la salida, en `supuestos`):
 4. Un saldo «sin año» (el número único que había antes de esta tabla) se
    aplica solo en el ejercicio consultado, después de los fechados, y no se
    sabe cuándo caduca.
+5. R7 (pérdida diferida, `lotes.py`): si solo una parte de los títulos se
+   adquiere de nuevo en la ventana, se difiere la parte proporcional de la
+   pérdida. Es el criterio de la AEAT; la ley no lo dice con esas palabras.
+6. La homogeneidad es la del ISIN: el mismo emisor con otro ISIN no cuenta.
+7. La ventana se cuenta por meses de fecha a fecha, con los dos extremos
+   dentro; si el día no existe en el mes de destino, el último del mes.
 """
 from __future__ import annotations
 
@@ -43,6 +49,11 @@ SUPUESTOS = (
     "para ese mismo año y cajón.",
     "Un saldo sin año se aplica solo en el ejercicio consultado, tras los fechados, "
     "y no se sabe cuándo caduca.",
+    "Si solo una parte de los títulos transmitidos se adquiere de nuevo dentro de la "
+    "ventana, se difiere la parte proporcional de la pérdida (criterio de la AEAT).",
+    "Valores homogéneos son los del mismo ISIN: el mismo emisor con otro ISIN no cuenta.",
+    "La ventana de la pérdida diferida se cuenta por meses de fecha a fecha, con los "
+    "dos extremos dentro; si el día no existe en el mes, cuenta el último.",
 )
 _EPS = 1e-9
 
@@ -52,7 +63,14 @@ def _r(x):
 
 
 def _valor(h):
-    return h.get("resultado") if h["tipo"] == "transmision" else h.get("rendimiento")
+    if h["tipo"] == "transmision":
+        return h.get("computable", h.get("resultado"))
+    return h.get("rendimiento")
+
+
+def _integrado(h):
+    """Lo diferido de otras transmisiones que este hecho trae de vuelta (≤ 0)."""
+    return sum(i["importe"] for i in h.get("perdida_integrada") or ())
 
 
 def _cajon(h):
@@ -73,7 +91,12 @@ def saldos_del_ano(hechos, ano):
         if v is None:
             b["sin_valor"] += 1
             continue
-        b["positivos" if v >= 0 else "negativos"] += v
+        # Una pérdida diferida que vuelve es una pérdida del año, aunque llegue
+        # dentro de una transmisión con ganancia: va a negativos por separado.
+        integ = _integrado(h)
+        propio = v - integ
+        b["positivos" if propio >= 0 else "negativos"] += propio
+        b["negativos"] += integ
         if h["tipo"] != "transmision":
             retenciones += h.get("retencion") or 0.0
     for b in out.values():
@@ -127,12 +150,14 @@ def _integrar(R, G, vivos, ano, sin_ano=()):
     return resto, comp, aplicado, generado
 
 
-def ejercicio(hechos, ano, saldos=()):
+def ejercicio(hechos, ano, saldos=(), hoy=None):
     """El ejercicio `ano` completo: cajones, compensación, arrastre y cuota.
 
     `saldos` son los saldos negativos apuntados a mano (tabla
     `irpf_saldos_pendientes`): dicts con `ano_origen` (int o None), `cajon` e
     `importe` (positivo: la cuantía del saldo negativo que se generó ese año).
+    `hoy` (AAAA-MM-DD) solo decide qué ventanas de R7 siguen abiertas; sin él,
+    ninguna se da por abierta.
     """
     ano = int(ano)
     plazo = PARAMETROS["anos_arrastre"]
@@ -180,6 +205,11 @@ def ejercicio(hechos, ano, saldos=()):
                        if h.get("ano") == ano and h.get("homogeneidad") == "sin confirmar"})
     out = _salida(ano, actual, vivos, sin_ano, sin_fecha, incompletos_previos)
     out["homogeneidad_sin_confirmar"] = sin_isin
+    out["diferidas"] = diferidas(hechos, ano, hoy)
+    if out["diferidas"]["provisionales"]:
+        out["avisos"].append("Hay pérdidas de este ejercicio con la ventana de valores "
+                             "homogéneos aún abierta: el saldo de ganancias y pérdidas "
+                             "puede cambiar hasta que se cierre.")
     if sin_isin:
         # Sin ISIN no hay forma de saber si dos símbolos son el mismo valor: cada
         # uno lleva su propia cola FIFO, y si en realidad fueran homogéneos el
@@ -269,3 +299,59 @@ def _salida(ano, a, vivos, sin_ano, sin_fecha, incompletos_previos):
         "avisos": avisos,
         "supuestos": list(SUPUESTOS),
     }
+
+
+def diferidas(hechos, ano, hoy=None):
+    """R7 vista desde el ejercicio `ano`.
+
+    generadas      transmisiones del año con parte de la pérdida diferida.
+    integradas     pérdidas diferidas que vuelven este año, porque el FIFO llegó
+                   al lote al que estaban atadas.
+    en_suspenso    lo diferido que sigue atado a un lote a 31-12 de `ano`, por
+                   transmisión de origen y por lote.
+    provisionales  pérdidas del año computadas con la ventana todavía abierta.
+    """
+    fin = f"{int(ano)}-12-31"
+    abierta = (lambda d: bool(hoy) and d is not None and str(hoy)[:10] <= d)
+    trans = [h for h in hechos if h["tipo"] == "transmision"]
+    hasta_fin = [h for h in trans if h.get("fecha") and h["fecha"][:10] <= fin]
+
+    vuelto = {}
+    for h in hasta_fin:
+        for i in h.get("perdida_integrada") or ():
+            k = (i["id_origen"], i["lote"]["id_movimiento"])
+            vuelto[k] = vuelto.get(k, 0.0) + i["importe"]
+
+    generadas, en_suspenso, provisionales = [], [], []
+    for h in hasta_fin:
+        d = h.get("perdida_diferida")
+        if d and h.get("ano") == ano:
+            generadas.append({"clave": h["clave"], "ticker": h["ticker"], "fecha": h["fecha"],
+                              "importe": _r(d["importe"]), "qty": round(d["qty"], 6),
+                              "hasta": d["hasta"]})
+        for lote in (d or {}).get("lotes", ()):
+            resto = lote["importe"] - vuelto.get((h["id_movimiento"], lote["id_movimiento"]), 0.0)
+            if resto < -0.005:
+                en_suspenso.append({
+                    "clave": h["clave"], "ticker": h["ticker"], "fecha_transmision": h["fecha"],
+                    "importe": _r(resto), "hasta": d["hasta"],
+                    "lote": {"id_movimiento": lote["id_movimiento"], "fecha": lote["fecha"],
+                             "ticker": lote["ticker"]},
+                    "estado": (f"en suspenso hasta el {d['hasta']}" if abierta(d["hasta"])
+                               else "se integra al transmitir el lote")})
+        propio = (None if h.get("resultado") is None else
+                  h["resultado"] - (d["importe"] if d else 0.0))
+        if (h.get("ano") == ano and propio is not None and propio < -_EPS
+                and abierta(h.get("ventana_hasta"))):
+            provisionales.append({
+                "clave": h["clave"], "ticker": h["ticker"], "fecha": h["fecha"],
+                "importe": _r(propio), "hasta": h["ventana_hasta"],
+                "texto": ("computable salvo adquisición de valores homogéneos hasta el "
+                          + h["ventana_hasta"])})
+    integradas = [{"clave": h["clave"], "ticker": h["ticker"], "fecha": h["fecha"],
+                   "importe": _r(i["importe"]), "fecha_origen": i["fecha_origen"],
+                   "lote": i["lote"]}
+                  for h in trans if h.get("ano") == ano
+                  for i in h.get("perdida_integrada") or ()]
+    return {"generadas": generadas, "integradas": integradas,
+            "en_suspenso": en_suspenso, "provisionales": provisionales}

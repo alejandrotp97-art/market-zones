@@ -78,7 +78,9 @@ Sustituye a `portfolio_goal.pending_losses`, un número único sin año, sin
 cajón y sin caducidad. **Migración** (en `_cartera_conn`, una sola vez, marcada
 en `data_migrations`): si ese número es distinto de cero, se saca copia de
 seguridad y pasa a una fila «sin año» del cajón de ganancias. Si la copia
-falla, no se escribe y se reintenta en la siguiente conexión. La columna vieja
+falla, no se escribe, se avisa por stderr y no se reintenta hasta reiniciar el
+panel. Todo va en una transacción `BEGIN IMMEDIATE` con la marca comprobada
+dentro, para que dos conexiones a la vez no migren dos veces. La columna vieja
 no se borra. El campo del plan sigue funcionando: un cambio real de su valor
 reescribe la fila `migracion`; editar esa fila desde el ejercicio la pasa a
 `manual` y la desliga del plan.
@@ -163,7 +165,7 @@ diferencia de `realized_fifo`.
 | POST | `/api/cartera/plan` | objetivo propio: capital, mensual, horizonte |
 | GET | `/api/cartera/simular-venta` | «si vendo X»: FIFO exacto + impuesto estimado |
 | GET | `/api/cartera/irpf/ejercicio` | ejercicio fiscal `?ano=AAAA` (por defecto el actual; 400 si ilegible): cajones exactos, compensación, arrastre, base y cuota estimadas |
-| POST | `/api/cartera/irpf/saldos` | alta (`{ano_origen, cajon, importe, nota}`), cambio (`+id`) o baja (`{id, delete: true}`) de un saldo pendiente |
+| POST | `/api/cartera/irpf/saldos` | alta (`{ano_origen, cajon, importe, nota}`), cambio (`+id`) o baja (`{id, delete: true}`; 404 si el id no existe) de un saldo pendiente |
 | GET | `/api/cartera/divisa` | exposición por divisa, dos lecturas |
 | GET/POST | `/api/cartera/splits` | splits pendientes; aplicar o marcar resuelto |
 | GET | `/api/cartera/periodos` | ganancia y % de cada posición en 1D / 1S / 1M / YTD / 1A / Todo |
@@ -304,7 +306,8 @@ Código: `static/orden.js` y `static/orden.css`.
    realizado.
 7. **Si vendo… · Ejercicio fiscal · Qué te cuesta** — simulación de venta; el
    ejercicio del año elegido (cajones, compensación, saldos pendientes con su
-   caducidad y cuota estimada, estatal y autonómica); comisiones pagadas,
+   caducidad, pérdidas en suspenso por lote y cuota estimada, estatal y
+   autonómica); comisiones pagadas,
    retenciones, gastos corrientes y su arrastre a 10 y 20 años.
 8. **El activo y la divisa** — reparto exacto (se oculta si todo está en euros).
 9. **Diversificación real** — «contando líneas» → «apuestas reales», matriz.
@@ -511,7 +514,7 @@ distintas como para cinco fondos del mismo índice.
 
 ### 6.7 bis Ejercicio fiscal (IRPF, base del ahorro)
 
-Reglas y fuentes en `docs/PLAN_FISCALIDAD.md` (R2–R5).
+Reglas y fuentes en `docs/PLAN_FISCALIDAD.md` (R2–R5 y R7).
 
 - **Lotes por ISIN, no por ticker.** El mismo ISIN en dos bolsas es una sola
   cola: una transmisión en la segunda gasta primero el lote más antiguo, aunque
@@ -523,6 +526,22 @@ Reglas y fuentes en `docs/PLAN_FISCALIDAD.md` (R2–R5).
 - **Arrastre a cuatro años** por año de origen y cajón, del más antiguo al más
   nuevo; el quinto año caduca y el ejercicio dice qué caduca este año. Un saldo
   apuntado a mano para un año y cajón sustituye al calculado del libro.
+- **Pérdida diferida por valores homogéneos (R7, art. 33.5 f y g).** Una
+  pérdida no se computa si se adquieren valores del mismo ISIN dentro de los
+  dos meses anteriores o posteriores (un año en fondos no cotizados `0P…`).
+  Cuenta lo adquirido antes que sigue en la cartera tras la transmisión y lo
+  adquirido después. Meses de fecha a fecha, con los extremos dentro (el 31-03
+  menos dos meses es el 31-01). Se difiere solo la parte de los títulos
+  adquiridos de nuevo (40 de 100 → 40/100 de la pérdida, criterio de la AEAT,
+  marcado en `supuestos`); una adquisición difiere una sola pérdida. Lo
+  diferido se ata al lote y se integra cuando el FIFO lo gasta, en proporción a
+  lo que sale. Cada transmisión trae `resultado` (sin tocar), `computable` (lo
+  que integra su año), `perdida_diferida` y `perdida_integrada`; el ejercicio
+  trae `diferidas` con `generadas`, `integradas`, `en_suspenso` (por lote, «en
+  suspenso hasta el D» mientras la ventana sigue abierta) y `provisionales`
+  («computable salvo adquisición de valores homogéneos hasta el D»). Las
+  ganancias nunca se difieren. El aviso de «si vendo X» usa la misma ventana
+  (`irpf.lotes.ventana`).
 - **El dividendo integra la base por su BRUTO.** La retención es un pago a
   cuenta, no un gasto.
 - **Lo exacto y lo estimado, separados**: los cajones salen del libro; la base

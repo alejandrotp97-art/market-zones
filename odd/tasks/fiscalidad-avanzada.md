@@ -27,7 +27,7 @@ El detalle normativo (reglas R1–R17, invariantes §3, fases §4) está en `doc
 | T0 | plan + este documento | inline | hecho | — |
 | T1 | S0, S1 | inline | hecho (RED→GREEN, 11 tests) | ver git log |
 | T2 | S0, S2 | delegado (contexto) | hecho (34 tests nuevos, RED→GREEN) | ver git log |
-| T3 | S0, S3 | delegado (contexto) | pendiente | |
+| T3 | S0, S3 | delegado (contexto) | hecho (21 tests de recompra + 5 de los avisos de L7) | ver git log |
 | T4 | S0, S4 | delegado (contexto) | pendiente | |
 | T5 | S0, S5 | delegado (contexto) | pendiente | |
 | T6 | S0, S6 | delegado (contexto) | pendiente | |
@@ -46,3 +46,4 @@ Ruta: el padre escribe T1. De T2 en adelante va un escritor acotado por tarea, e
 - **L5** Riesgo: alto en T2, T4, T5 y T6 (formato de datos guardados e importación). Copia de seguridad antes de cada migración y verificador independiente al final de la feature.
 - **L6** T2 hecho. Supuestos expuestos en la API (`supuestos`): arrastre del más antiguo al más reciente; el límite del 25 % se comparte entre la compensación del año y la de años anteriores; un saldo que la persona introduce sustituye al que calcula el libro para su año y cajón; los «sin año» solo se aplican al ejercicio que se consulta. Tablas nuevas: `irpf_saldos_pendientes` y `data_migrations`.
 - **L7** Revisión nativa de T1+T2 (`8b96005..bc15767`): concedida, aprobada y acuse quemado. Lentes: riesgo, resiliencia y fiabilidad. Siete avisos no bloqueantes que pasan a T3 como trabajo aparte: la copia de seguridad se reintenta en cada conexión si falla (dashboard.py:1167-1173); carrera en la migración (1161-1178); borrar un id que no existe devuelve ok (3458-3463); el plan y el saldo pueden divergir (1187-1192); el simulador no consume los saldos (1210-1214, queda para F8); `cartera.js:974-979` ignora el fallo al borrar.
+- **L8** T3 hecho. La ventana se cuenta en meses naturales con los extremos incluidos. El diferimiento es proporcional a la cantidad recomprada (criterio AEAT, en `supuestos`). `repurchase_risk` usa ahora la misma ventana: cambio de comportamiento intencionado, porque antes eran 60/365 días. Corregidos los avisos 1-4 de L7. Laguna: el art. 33.5 e) (resto de elementos) no está modelado.

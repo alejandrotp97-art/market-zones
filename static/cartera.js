@@ -913,6 +913,18 @@
       <td class="num">${eur(p.restante)}</td>
       <td>${p.caduca == null ? "—" : p.caduca === d.ano ? `<b style="color:${NEG}">${p.caduca}</b>` : p.caduca}</td>
       <td>${p.id != null ? `<button type="button" class="ghost" data-irpf-del="${p.id}" title="Quitar este saldo">×</button>` : ""}</td></tr>`).join("");
+    // R7: lo diferido por valores homogéneos adquiridos en la ventana. No es
+    // una pérdida perdida: viaja con el lote y vuelve cuando el FIFO lo gasta.
+    const dif = d.diferidas || { en_suspenso: [], integradas: [], provisionales: [] };
+    const suspenso = dif.en_suspenso.map((x) => `<tr>
+      <td>${esc(x.clave)}${x.ticker !== x.clave ? ` <span class="mut small">${esc(x.ticker)}</span>` : ""}</td>
+      <td class="num">${eur(x.importe)}</td>
+      <td>${esc(x.lote.fecha || "—")} <span class="mut small">${esc(x.lote.ticker)}</span></td>
+      <td>${esc(x.estado)}</td></tr>`).join("");
+    const notasR7 = [
+      ...dif.integradas.map((x) => `${esc(x.clave)}: ${eur(x.importe)} diferidos en ${esc(x.fecha_origen || "—")} vuelven al transmitir el lote del ${esc(x.lote.fecha || "—")}.`),
+      ...dif.provisionales.map((x) => `${esc(x.clave)} (${esc(x.fecha)}): ${eur(x.importe)}, ${esc(x.texto)}.`),
+    ].map((t) => `<p class="mut small">${t}</p>`).join("");
     const aplicado = arr.aplicado.map((a) =>
       fila(`Saldo ${a.ano_origen == null ? "sin año" : a.ano_origen} (${esc(CAJON_ES[a.cajon])}) contra ${esc(CAJON_ES[a.contra])}`,
            "−" + eur(a.importe))).join("");
@@ -952,6 +964,11 @@
       ${pend ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Origen</th><th>Cajón</th>
         <th class="num">Importe</th><th class="num">Queda</th><th>Caduca</th><th></th></tr></thead>
         <tbody>${pend}</tbody></table></div>` : `<p class="mut small">Ninguno a la entrada de ${d.ano}.</p>`}
+      <div class="ex-h" style="margin-top:14px">Pérdidas en suspenso · valores homogéneos en la ventana</div>
+      ${suspenso ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Valor</th>
+        <th class="num">Importe</th><th>Lote</th><th>Estado</th></tr></thead>
+        <tbody>${suspenso}</tbody></table></div>` : `<p class="mut small">Ninguna a 31-12-${d.ano}.</p>`}
+      ${notasR7}
       <p class="mut small"><b>Esto no es asesoramiento fiscal.</b> Los cajones salen de este
         libro; la base y la cuota no conocen las rentas del ahorro de fuera de esta cartera ni
         el régimen foral. Supuestos: ${d.supuestos.map(esc).join(" ")}</p>`;
@@ -971,9 +988,14 @@
       loadIrpf();
     };
     $("irpf").querySelectorAll("[data-irpf-del]").forEach((b) => b.addEventListener("click", async () => {
-      await send("/api/cartera/irpf/saldos", { method: "POST",
+      // Un fallo se dice, como en el alta: repintar sin más dejaría creer que
+      // el saldo se quitó.
+      const r = await send("/api/cartera/irpf/saldos", { method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: Number(b.dataset.irpfDel), delete: true }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { $("irpf-f-msg").textContent = j.error || "No se pudo quitar."; return; }
+      $("irpf-f-msg").textContent = "";
       loadIrpf();
     }));
   }
