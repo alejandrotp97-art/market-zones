@@ -99,6 +99,10 @@ reescribe la fila `migracion`; editar esa fila desde el ejercicio la pasa a
 | `gasto` | — | — | solo el ejercicio fiscal: resta del cajón de rendimientos |
 | `traspaso_out` | baja | baja (coste FIFO de los lotes que salen) | nada: no realiza |
 | `traspaso_in` | sube | sube (el coste **trasladado**, no el valor de mercado) | hereda los lotes |
+| `herencia_in`, `donacion_in` | sube | sube (valor del ISD apuntado, más gastos) | como `buy` |
+| `donacion` | baja | baja | como `sell`, a su valor declarado; lo no computable es solo fiscal |
+| `liberadas` | sube | **no** sube: los lotes se reparten y conservan su fecha | — |
+| `venta_derechos` | — | — | `realized` y `realized_fifo` por el importe entero |
 
 **Desglose del dividendo (F3).** Las tres columnas llegaron con una migración
 solo aditiva: lo apuntado antes queda en NULL, y ahí `fee` sigue siendo la
@@ -650,7 +654,53 @@ Reglas y fuentes en `docs/PLAN_FISCALIDAD.md` (R2–R5 y R7).
     `source_id` empieza por `okx:`, si no «sin custodio»; cantidad, valor al
     último cierre de `MONEDA-EUR` en o antes del 31-12 y media del 4.º
     trimestre. Sin precio o con el año sin terminar: null con su motivo. Es la
-    entrada de F6 (720/721), que aquí no se calcula.
+    entrada de F6 (720/721).
+- **Donación, herencia, derechos y liberadas (R13–R15; F6,
+  `cartera/irpf/lucrativas.py`).** Códigos exactos, en la API y en el CSV
+  (texto del CSV entre paréntesis): `donacion` (`donacion_entregada`),
+  `donacion_in` (`donacion_recibida`), `herencia_in` (`herencia`), `liberadas`
+  (`acciones_liberadas`) y `venta_derechos`. «Derechos» o «Acciones liberadas»
+  sueltas en un extracto siguen leyéndose por el signo; una celda que diga
+  exactamente «Donación» sí pasa a ser una donación entregada.
+  - **Donación entregada**: transmisión a su valor declarado (art. 34 y 36).
+    `resultado` es el de la operación (cuadra con `compute()`); `computable`
+    suma solo la parte positiva de cada lote, porque la pérdida de un lote no
+    se computa (art. 33.5 c; STS 616/2024, lote a lote). Sin retención.
+  - **Herencia / donación recibida**: adquisición al valor del ISD (precio
+    apuntado, que la ley limita al de mercado) con la fecha del acto; la
+    comisión se suma como gasto o tributo inherente. Hecho
+    `adquisicion_lucrativa`, sin cajón. Pacto sucesorio a menos de cinco años
+    (art. 36, párrafo 2.º): solo aviso, no se aplica.
+  - **Derechos de suscripción**: ganancia por el importe entero menos su
+    comisión (art. 37.1 a, tras la Ley 26/2014), sin tocar el coste de las
+    acciones; retención estimada del 19 % (art. 101.6).
+  - **Liberadas totalmente**: precio y comisión forzados a 0; el coste total
+    se reparte entre antiguas y nuevas, y cada lote crece en proporción con
+    su fecha, en el FIFO fiscal y en `compute()`. Sin acciones antiguas, el
+    lote queda sin coste (null). Las parcialmente liberadas quedan fuera.
+  - **DT 9ª**: solo detección. Un lote de antes del 31-12-1994 que se
+    transmite en el año da `abatimiento` y el aviso «lote anterior a 1995:
+    puede aplicarse la DT 9ª (coeficientes de abatimiento), no calculada».
+- **Modelos 720 y 721 (R16; F6, `cartera/irpf/informativas.py`,
+  `informativas` en el ejercicio).** Cuatro bloques: cuentas (42 bis) e
+  inmuebles (54 bis), que el libro no guarda y salen «indeterminado»; valores,
+  IIC y seguros (42 ter); monedas virtuales (42 quater, modelo 721).
+  - El umbral de 50.000 € es **conjunto por bloque**, sumando todas las
+    entidades extranjeras, no uno por entidad (es lo que dice el RGAT).
+  - Valoración: IIC (fondos y ETF) al valor a 31-12 (42 ter.2); acciones y
+    deuda negociadas a la media de los cierres del 4.º trimestre por el saldo
+    a 31-12 (42 ter.6 → Ley 19/1991, arts. 13 y 15); cripto a 31-12, con
+    `cripto.saldos_fin_de_ano`.
+  - Dónde está cada valor: tabla `irpf_entidades(clave, entidad, pais)`, con
+    clave = ticker o `custodio:OKX`; solo cuenta un país distinto de ES. Sin
+    entidad o sin precio: «indeterminado» con su `why`.
+  - Años siguientes: tabla `irpf_720_declarado(ano, modelo, bloque, valor)`.
+    Con declaración anterior, obliga si el valor sube más de 20.000 € o si se
+    extingue la titularidad de algún valor del bloque a 31-12.
+  - Salida: «obligación de presentar: sí / no / indeterminado», su motivo y el
+    plazo «del 1 de enero al 31 de marzo de <año+1>». **Sin sanciones**
+    (C-788/19, Ley 5/2022). Rutas: `POST /api/cartera/irpf/entidades` y
+    `POST /api/cartera/irpf/declarado` (alta, cambio y `delete`).
 - **Lo exacto y lo estimado, separados**: los cajones salen del libro; la base
   liquidable y la cuota van bajo `estimacion`, etiquetadas.
 - **`null` no es cero.** Un hecho sin cambio en euros, o sin fecha, deja el
@@ -735,6 +785,9 @@ Ordenados por lo que aportarían a quien tiene dinero dentro.
 | `tests/test_irpf_traspasos_api.py` | 14 | alta, validación (ETF, no fondo, extranjero, de más), CSV, alertas, ejercicio |
 | `tests/test_irpf_cripto.py` | 20 | permuta en dos transmisiones, cola por moneda, comisión, R7 fuera, recompensa, saldos, compute() y okx.py sin cambios |
 | `tests/test_irpf_cripto_api.py` | 4 | alta y CSV de una recompensa, rechazo fuera de cripto, bloque del ejercicio |
+| `tests/test_irpf_lucrativas.py` | 15 | donación lote a lote (STS 616/2024), herencia, derechos, liberadas, DT 9ª, identidad con compute() |
+| `tests/test_irpf_informativas.py` | 10 | 720/721: umbral conjunto, entidad ES, sin precio, media del 4.º trimestre, +20.000 €, extinción, OKX |
+| `tests/test_irpf_informativas_api.py` | 7 | alta de los lados nuevos, entidades, declarado, CSV de ida y vuelta y de antes |
 | `tests/test_cartera_backup.py` | 18 | copia, verificación, rotación |
 | `tests/test_geo.py` | 18 | transparencia por país |
 | `tests/test_instrument_name.py` | 16 | identidad del instrumento |

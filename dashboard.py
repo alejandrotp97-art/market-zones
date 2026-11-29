@@ -60,6 +60,7 @@ from cartera.fiscal import simulate_sale as _simulate_sale
 from cartera.irpf import cripto as _irpf_cripto
 from cartera.irpf.ejercicio import CAJONES as _IRPF_CAJONES
 from cartera.irpf.ejercicio import ejercicio as _irpf_ejercicio
+from cartera.irpf.informativas import modelos_720_721 as _irpf_modelos_720_721
 from cartera.irpf.lotes import hechos_fiscales as _hechos_fiscales
 from cartera.irpf.lotes import publicar as _hecho_publico
 from cartera.irpf.traspasos import motivo_no_traspasable as _motivo_no_traspasable
@@ -1121,6 +1122,19 @@ def _cartera_conn():
         importe REAL NOT NULL CHECK (importe > 0),
         origen TEXT NOT NULL DEFAULT 'manual', nota TEXT,
         created TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    # Modelos 720/721 (fase F6). Dónde está custodiado cada valor: el libro no
+    # guarda el bróker, y es lo que decide si un valor está «situado en el
+    # extranjero» (RGAT arts. 42 ter y 42 quater). `clave` es el ticker, o
+    # `custodio:<nombre>` para las monedas virtuales (p. ej. `custodio:OKX`).
+    # Tabla aparte y aditiva: no reescribe nada de lo guardado.
+    c.execute("""CREATE TABLE IF NOT EXISTS irpf_entidades(
+        clave TEXT PRIMARY KEY, entidad TEXT, pais TEXT)""")
+    # El valor que determinó cada declaración presentada, por año, modelo y
+    # bloque: la regla de los 20.000 € de los años siguientes compara con él, y
+    # el libro no puede saber qué se presentó.
+    c.execute("""CREATE TABLE IF NOT EXISTS irpf_720_declarado(
+        ano INTEGER NOT NULL, modelo TEXT NOT NULL, bloque TEXT NOT NULL,
+        valor REAL NOT NULL, PRIMARY KEY (ano, modelo, bloque))""")
     # Migraciones de DATOS ya hechas. Hace falta una marca aparte porque el
     # estado de las tablas no basta para saberlo: si alguien borra el saldo
     # migrado, la tabla vuelve a estar vacía y la migración lo resucitaría.
@@ -2029,6 +2043,8 @@ def _parse_upload(filename: str, data: bytes):
             note = (_des(str(row[cols["note"]])).strip() if "note" in cols and pd.notna(row[cols["note"]]) else "")
             if side == "gasto":
                 qty, fee = 0.0, 0.0            # convenio del gasto: importe en «precio»
+            if side == "liberadas":
+                price, fee = 0.0, 0.0          # sin coste propio (art. 37.1 a)
             if side == "recompensa":
                 motivo = _motivo_no_recompensa(kind)
                 if motivo:
@@ -2100,8 +2116,9 @@ class _Market:
         return _last_price(ticker)
 
     def price_series(self, ticker):
-        # Opcional en el contrato: solo lo pide el saldo a 31-12 de la cripto
-        # (`cartera.irpf.cripto`), que necesita el cierre de una fecha pasada.
+        # Opcional en el contrato: solo lo piden el saldo a 31-12 de la cripto
+        # (`cartera.irpf.cripto`) y los modelos 720/721 (`informativas`), que
+        # necesitan el cierre de fechas pasadas.
         return _close_series(ticker)
 
 
@@ -2113,6 +2130,10 @@ def _vista_cartera(movs):
     `compute()` no la conoce y la leería como una transmisión, así que aquí se
     le presenta como `buy`. El libro guardado no cambia y el FIFO fiscal la
     sigue leyendo como recompensa.
+
+    Los lados de la fase F6 (donación, herencia, liberadas, derechos) no pasan
+    por aquí: `compute()` los conoce, porque el test de identidad con el FIFO
+    fiscal (L4) los necesita en los dos sitios con la misma regla.
     """
     return [dict(m, side="buy", fee=0.0) if m.get("side") == "recompensa" else m
             for m in movs]
@@ -2317,6 +2338,10 @@ def api_cartera_add():
         qty, fee = 0.0, 0.0
         if price is None or price <= 0:
             return jsonify({"error": "el gasto necesita un importe positivo"}), 400
+    # Acciones totalmente liberadas (F6): no cuestan nada; su coste sale de
+    # repartir el de las antiguas (art. 37.1 a). Un precio tecleado se ignora.
+    if side == "liberadas":
+        price, fee = 0.0, 0.0
     if not raw or qty is None or price is None:
         return jsonify({"error": "instrumento, cantidad y precio son obligatorios"}), 400
     try:
@@ -3258,6 +3283,8 @@ def api_cartera_edit(mid):
         lado = upd.get("side", cur["side"])
         if lado == "gasto":
             upd["quantity"], upd["fee"] = 0.0, 0.0
+        if lado == "liberadas":
+            upd["price"], upd["fee"] = 0.0, 0.0
         if lado == "recompensa":
             motivo = _motivo_no_recompensa(upd.get("kind", cur["kind"]) or "")
             if motivo:
@@ -3719,15 +3746,105 @@ def api_cartera_irpf_ejercicio():
     e["cripto"]["saldos"] = _irpf_cripto.saldos_fin_de_ano(
         [dict(m, source_id=origen.get(m["id"])) for m in movs], ano, _Market(),
         hoy=str(pd.Timestamp.today().normalize())[:10])
+    entidades, declarados = _irpf_entidades(), _irpf_declarados()
+    e["informativas"] = _irpf_modelos_720_721(
+        [dict(m, source_id=origen.get(m["id"])) for m in movs], ano, _Market(),
+        entidades={x["clave"]: x for x in entidades}, declarados=declarados,
+        hoy=str(pd.Timestamp.today().normalize())[:10])
     del_ano = [_hecho_publico(h) for h in hechos if h.get("ano") == ano]
     return _json_response({
         **e,
+        "entidades": entidades, "declarados": declarados,
         "transmisiones": [h for h in del_ano if h["tipo"] == "transmision"],
         "rendimientos": [h for h in del_ano if h["tipo"] in ("dividendo", "gasto")],
         "saldos": saldos,
         "anos": sorted({h["ano"] for h in hechos if h.get("ano")} | {hoy}),
         "base": BASE_CCY,
     }, max_age=0)
+
+
+def _irpf_entidades():
+    with _cartera_conn() as c:
+        return [{"clave": k, "entidad": e, "pais": p} for k, e, p in
+                c.execute("SELECT clave, entidad, pais FROM irpf_entidades ORDER BY clave")]
+
+
+def _irpf_declarados():
+    with _cartera_conn() as c:
+        return [{"ano": a, "modelo": m, "bloque": b, "valor": v} for a, m, b, v in
+                c.execute("SELECT ano, modelo, bloque, valor FROM irpf_720_declarado "
+                          "ORDER BY ano, modelo, bloque")]
+
+
+@app.route("/api/cartera/irpf/entidades", methods=["POST"])
+def api_cartera_irpf_entidades():
+    """Dónde está custodiado un valor (o una cripto): entidad y país (F6).
+
+    `{clave, entidad, pais}` lo apunta o lo cambia; `{clave, delete: true}` lo
+    quita. La clave es el ticker, o `custodio:<nombre>` para un custodio de
+    monedas virtuales. El país va en ISO de dos letras: es lo que decide si
+    cuenta para el 720/721 (ES no cuenta).
+    """
+    d = request.get_json(force=True, silent=True) or {}
+    clave = str(d.get("clave") or "").strip()
+    clave = clave if clave.lower().startswith("custodio:") else clave.upper()
+    if not clave or len(clave) > 80:
+        return jsonify({"error": "falta la «clave» (ticker o custodio:NOMBRE)"}), 400
+    with _cartera_conn() as c:
+        if d.get("delete"):
+            if not c.execute("DELETE FROM irpf_entidades WHERE clave=?", (clave,)).rowcount:
+                return jsonify({"error": "no hay ninguna entidad con esa «clave»"}), 404
+            return jsonify({"entidades": _irpf_entidades()})
+        try:
+            pais = _norm_pais(d.get("pais"))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        if pais is None:
+            return jsonify({"error": "falta el país de la entidad"}), 400
+        entidad = str(d.get("entidad") or "").strip()[:120] or None
+        c.execute("INSERT INTO irpf_entidades(clave, entidad, pais) VALUES(?,?,?) "
+                  "ON CONFLICT(clave) DO UPDATE SET entidad=excluded.entidad, "
+                  "pais=excluded.pais", (clave, entidad, pais))
+    return jsonify({"entidades": _irpf_entidades()})
+
+
+_BLOQUES_720 = {("720", "cuentas"), ("720", "valores"), ("720", "inmuebles"),
+                ("721", "monedas_virtuales")}
+
+
+@app.route("/api/cartera/irpf/declarado", methods=["POST"])
+def api_cartera_irpf_declarado():
+    """El valor que determinó una declaración 720/721 ya presentada (F6).
+
+    `{ano, modelo, bloque, valor}` lo apunta (o lo cambia); con `delete: true`
+    lo quita. Es la referencia de la regla de los 20.000 € del año siguiente.
+    """
+    d = request.get_json(force=True, silent=True) or {}
+    modelo, bloque = str(d.get("modelo") or ""), str(d.get("bloque") or "")
+    if (modelo, bloque) not in _BLOQUES_720:
+        return jsonify({"error": "«modelo» y «bloque» no reconocidos"}), 400
+    hoy = int(str(pd.Timestamp.today().normalize())[:4])
+    try:
+        if isinstance(d.get("ano"), bool):
+            raise ValueError
+        ano = int(str(d.get("ano")))
+    except ValueError:
+        return jsonify({"error": "«año» ilegible"}), 400
+    if not (2012 <= ano <= hoy):
+        return jsonify({"error": "«año» fuera de rango"}), 400
+    with _cartera_conn() as c:
+        if d.get("delete"):
+            if not c.execute("DELETE FROM irpf_720_declarado WHERE ano=? AND modelo=? "
+                             "AND bloque=?", (ano, modelo, bloque)).rowcount:
+                return jsonify({"error": "no hay ninguna declaración apuntada así"}), 404
+            return jsonify({"declarados": _irpf_declarados()})
+        valor = _num(d.get("valor"))
+        if valor is None or not (0 <= valor <= 1e10):
+            return jsonify({"error": "«valor» fuera de rango"}), 400
+        c.execute("INSERT INTO irpf_720_declarado(ano, modelo, bloque, valor) VALUES(?,?,?,?) "
+                  "ON CONFLICT(ano, modelo, bloque) DO UPDATE SET valor=excluded.valor",
+                  (ano, modelo, bloque, valor))
+    return jsonify({"declarados": _irpf_declarados()})
 
 
 @app.route("/api/cartera/irpf/saldos", methods=["POST"])

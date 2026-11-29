@@ -206,6 +206,18 @@ TRASPASO_SIDES = ("traspaso_out", "traspaso_in")
 # nada. También solo por su código exacto: «staking» o «airdrop» sueltas se han
 # leído siempre por el signo, y reinterpretar ficheros ya importados no toca.
 _RECOMPENSA_CODES = {"recompensa": "recompensa"}
+# Fase F6: donaciones, herencias, derechos de suscripción y acciones liberadas.
+# Solo por su código EXACTO (el canónico que guarda la base y el texto del
+# CSV), por la misma razón que el traspaso: «Derechos» o «Acciones liberadas»
+# sueltas en un extracto se han leído siempre por el signo de la cantidad.
+_F6_CODES = {"donacion": "donacion", "donacion_entregada": "donacion",
+             "donacion_in": "donacion_in", "donacion_recibida": "donacion_in",
+             "herencia_in": "herencia_in", "herencia": "herencia_in",
+             "liberadas": "liberadas", "acciones_liberadas": "liberadas",
+             "venta_derechos": "venta_derechos"}
+# Adquisiciones a título lucrativo (art. 36 LIRPF): entran al valor del ISD.
+LUCRATIVAS_IN = ("herencia_in", "donacion_in")
+F6_SIDES = ("donacion", *LUCRATIVAS_IN, "liberadas", "venta_derechos")
 
 
 def signo_titulos(side) -> int:
@@ -215,9 +227,12 @@ def signo_titulos(side) -> int:
     con el traspaso, la entrada suma aunque no sea una compra. Lo que no se
     conoce sigue restando, que era el comportamiento de siempre.
     """
-    if side in ("div", "gasto"):
+    # La venta de derechos de suscripción (F6) no toca las acciones: el
+    # derecho se separa del título y se transmite solo.
+    if side in ("div", "gasto", "venta_derechos"):
         return 0
-    return 1 if side in ("buy", "traspaso_in", "recompensa") else -1
+    return 1 if side in ("buy", "traspaso_in", "recompensa", "liberadas",
+                         *LUCRATIVAS_IN) else -1
 
 
 def ordenar_libro(movs):
@@ -264,6 +279,8 @@ def norm_side(v, qty=None):
         return _TRASPASO_CODES[s]
     if s in _RECOMPENSA_CODES:
         return _RECOMPENSA_CODES[s]
+    if s in _F6_CODES:
+        return _F6_CODES[s]
     words = set(re.findall(r"[a-z]+", s))
     for side in ("div", "gasto", "sell", "buy"):       # renta > gasto > venta > compra
         if words & _SIDE_WORDS[side]:
@@ -276,7 +293,9 @@ def norm_side(v, qty=None):
 # está a un dedazo de ser otra cosa.
 SIDE_ES = {"buy": "compra", "sell": "venta", "div": "dividendo", "gasto": "gasto",
            "traspaso_out": "traspaso_salida", "traspaso_in": "traspaso_entrada",
-           "recompensa": "recompensa"}
+           "recompensa": "recompensa", "donacion": "donacion_entregada",
+           "donacion_in": "donacion_recibida", "herencia_in": "herencia",
+           "liberadas": "acciones_liberadas", "venta_derechos": "venta_derechos"}
 
 # El país de un dividendo: ISO 3166-1 alfa-2, que es lo que usan el modelo 100
 # y los convenios. Un nombre («Estados Unidos») no se traduce: adivinarlo es

@@ -37,7 +37,7 @@ salió. Es una laguna conocida, la misma que tiene la vista de cartera.
 """
 from __future__ import annotations
 
-from ..parsing import instrument_kind
+from ..parsing import instrument_kind, signo_titulos
 from ..positions import fx_lookup
 
 KIND = "Cripto"
@@ -139,7 +139,9 @@ def _flujos(m):
     q = float(m.get("quantity") or 0.0)
     px = float(m.get("price") or 0.0)
     side = m.get("side")
-    signo = 1 if side in ("buy", "recompensa") else -1 if side == "sell" else 0
+    # El signo es el de todo el libro (`signo_titulos`): una donación entregada
+    # resta unidades y una herencia las suma, igual que en la vista de cartera.
+    signo = signo_titulos(side)
     out = [(b, signo * q)] if signo else []
     if p and p[1] not in FIAT and side in ("buy", "sell"):
         out.append((p[1], -signo * q * px))

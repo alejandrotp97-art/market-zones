@@ -52,6 +52,7 @@ from __future__ import annotations
 
 from . import cripto as _cripto
 from . import dividendos as _dividendos
+from . import lucrativas as _lucrativas
 from .normativa import PARAMETROS, cuota_ahorro
 from .traspasos import traspasos_del_ano
 
@@ -117,7 +118,10 @@ def saldos_del_ano(hechos, ano):
         # Una recompensa de cripto (F5) tampoco suma: su clasificación (art.
         # 25.2 ahorro o 25.4 general) está sin confirmar, y sumarla a un cajón
         # daría por resuelta una duda abierta. Se enseña aparte, en `cripto`.
-        if h.get("ano") != ano or h["tipo"] in ("traspaso", "recompensa"):
+        # Una herencia o donación recibida y unas acciones liberadas (F6) son
+        # adquisiciones: no hay renta hasta que se transmiten.
+        if h.get("ano") != ano or h["tipo"] in ("traspaso", "recompensa",
+                                                 "adquisicion_lucrativa", "liberadas"):
             continue
         b = out[_cajon(h)]
         if h["tipo"] == "gasto":
@@ -255,6 +259,7 @@ def ejercicio(hechos, ano, saldos=(), hoy=None):
         out["avisos"].append("Hay traspasos sin enlazar o sin coste completo: el coste "
                              "que hereda el destino no es exacto.")
     _con_cripto(out, hechos, ano, saldos, hoy)
+    _con_lucrativas(out, hechos, ano)
     out["diferidas"] = diferidas(hechos, ano, hoy)
     if out["diferidas"]["provisionales"]:
         out["avisos"].append("Hay pérdidas de este ejercicio con la ventana de valores "
@@ -309,6 +314,30 @@ def _con_cripto(out, hechos, ano, saldos, hoy):
     if rec["sin_valor"]:
         out["avisos"].append(f"{rec['sin_valor']} recompensa(s) de criptomonedas sin valor "
                              "en euros: su importe no se conoce.")
+
+
+def _con_lucrativas(out, hechos, ano):
+    """Añade donaciones, herencias, derechos y liberadas (R13, R14) y la DT 9ª (R15).
+
+    Los resultados ya están en el cajón de ganancias (una donación y una venta
+    de derechos son transmisiones); aquí solo se enseñan aparte, con lo que la
+    ley deja sin computar.
+    """
+    luc = _lucrativas.del_ano(hechos, ano)
+    out["lucrativas"] = luc
+    if luc["donaciones"] or luc["recibidas"] or luc["derechos"] or luc["liberadas"]:
+        out["supuestos"].extend(_lucrativas.SUPUESTOS)
+    if any(x["why"] for x in luc["liberadas"]):
+        out["avisos"].append("Hay acciones liberadas sin acciones antiguas en el libro: su "
+                             "coste no se puede repartir.")
+    if luc["pacto_sucesorio"]:
+        out["avisos"].append("Se transmiten lotes heredados hace menos de cinco años: si la "
+                             "herencia fue un pacto sucesorio con efectos de presente, el "
+                             "valor y la fecha serían los del causante (art. 36), y el "
+                             "resultado, otro.")
+    out["abatimiento"] = _lucrativas.abatimiento(hechos, ano)
+    for x in out["abatimiento"]:
+        out["avisos"].append(f"{x['clave']} ({x['fecha']}): {_lucrativas.AVISO_DT9}.")
 
 
 def _con_dividendos(out, hechos, ano):

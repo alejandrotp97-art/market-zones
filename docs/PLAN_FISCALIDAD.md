@@ -54,7 +54,7 @@ Normativa leída en el **texto consolidado del BOE**, con la «última actualiza
 | R13 | Derechos de suscripción y acciones liberadas | 37.1.a y 101.6 | Vender derechos es ganancia, con retención del 19 % · las liberadas reparten el coste y conservan la antigüedad |
 | R14 | Donaciones y herencias | 33.3.b, 33.5.c y 36 | La donación computa la ganancia pero no la pérdida (STS 616/2024) · el heredero toma el valor del Impuesto sobre Sucesiones |
 | R15 | Coeficientes de abatimiento | DT 9ª | Solo para lo comprado antes del 31-12-1994, con el límite acumulado de 400.000 € desde 2015 |
-| R16 | Modelos 720 y 721 | DA 18ª LGT; RGAT 42 bis–quater | >50.000 € por bloque y entidad extranjera · la siguiente declaración, si sube >20.000 € · del 1-1 al 31-3 |
+| R16 | Modelos 720 y 721 | DA 18ª LGT; RGAT 42 bis–quater | >50.000 € por bloque, sumando todas las entidades extranjeras (RGAT 42 bis–quater y 54 bis; corregido en T7) · la siguiente declaración, si sube >20.000 € · del 1-1 al 31-3 |
 | R17 | Cuenta de Ahorro e Inversión Financia Europa | 95 ter y DA 66ª (RDL 29/2026) | Hasta 150k € de aportaciones · ganancia diferida · exención con >5 años: 100 % hasta 10k € y 20 % del resto · sin traspasos dentro de la cuenta · valores no homogéneos con los de fuera |
 
 ## 3. Invariantes que no se negocian

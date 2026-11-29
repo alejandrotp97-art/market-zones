@@ -1019,6 +1019,55 @@
       ${saldosCr ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Moneda</th>
         <th>Custodio</th><th class="num">Saldo a 31-12</th><th class="num">Valor a 31-12</th>
         <th class="num">Media 4.º trim.</th></tr></thead><tbody>${saldosCr}</tbody></table></div>` : ""}` : "";
+    // F6: donaciones, herencias, derechos y liberadas del año, y la DT 9ª.
+    const lu = d.lucrativas || { donaciones: [], recibidas: [], derechos: [], liberadas: [], notas: [] };
+    const nulo = (v, why) => v == null ? `<span class="mut small">${esc(why || "—")}</span>` : eur(v);
+    const lucFilas = [
+      ...lu.donaciones.map((x) => `<tr><td>${esc(x.fecha || "—")}</td><td>Donación entregada · ${esc(x.clave)}</td>
+        <td class="num">${nulo(x.valor, x.why)}</td><td class="num">${x.computable == null ? "—" : signed(x.computable, " €")}</td>
+        <td class="mut small">${x.perdida_no_computable ? `pérdida no computable ${eur(x.perdida_no_computable)} · ` : ""}${esc(x.texto)}</td></tr>`),
+      ...lu.recibidas.map((x) => `<tr><td>${esc(x.fecha || "—")}</td><td>${esc(x.titulo === "herencia" ? "Herencia" : "Donación recibida")} · ${esc(x.ticker)}</td>
+        <td class="num">${nulo(x.valor, x.why)}</td><td class="num">—</td><td class="mut small">${esc(x.nota)}</td></tr>`),
+      ...lu.derechos.map((x) => `<tr><td>${esc(x.fecha || "—")}</td><td>Derechos de suscripción · ${esc(x.ticker)}</td>
+        <td class="num">${nulo(x.importe, x.why)}</td><td class="num">${x.importe == null ? "—" : signed(x.importe, " €")}</td>
+        <td class="mut small">${x.retencion_estimada == null ? "" : eur(x.retencion_estimada) + " · "}${esc(x.texto)}</td></tr>`),
+      ...lu.liberadas.map((x) => `<tr><td>${esc(x.fecha || "—")}</td><td>Acciones liberadas · ${esc(x.ticker)}</td>
+        <td class="num">${qty(x.qty)}</td><td class="num">—</td>
+        <td class="mut small">${esc(x.why || "el coste de las antiguas se reparte; conservan su antigüedad")}</td></tr>`),
+    ].join("");
+    const dt9 = (d.abatimiento || []).map((x) =>
+      `<p class="perf-note">⚠ ${esc(x.clave)} · lote del ${esc(x.fecha)} (${qty(x.qty)}): ${esc(x.texto)}.</p>`).join("");
+    const lucBlock = lucFilas ? `
+      <div class="ex-h" style="margin-top:14px">Donaciones, herencias, derechos y liberadas</div>
+      <div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Fecha</th><th>Hecho</th>
+        <th class="num">Valor</th><th class="num">Computable</th><th></th></tr></thead>
+        <tbody>${lucFilas}</tbody></table></div>
+      ${lu.notas.map((n) => `<p class="mut small">${esc(n)}</p>`).join("")}` : "";
+    // F6: modelos 720 y 721. Descriptivo: «obligación de presentar», nunca qué hacer.
+    const inf = d.informativas;
+    const infBlock = inf ? `
+      <div class="ex-h" style="margin-top:14px">Modelos 720 y 721 · ${esc(inf.etiqueta)}</div>
+      <div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Bloque</th>
+        <th class="num">Valor conjunto</th><th class="num">Último declarado</th>
+        <th>Obligación de presentar</th><th></th></tr></thead><tbody>
+        ${inf.bloques.map((b) => `<tr><td>${esc(b.modelo)} · ${esc(b.nombre)} <span class="mut small">${esc(b.articulo)}</span></td>
+          <td class="num">${nulo(b.valor, "—")}</td>
+          <td class="num">${b.ultimo_declarado ? `${eur(b.ultimo_declarado.valor)} (${b.ultimo_declarado.ano})` : "—"}</td>
+          <td><b>${esc(b.obligacion)}</b></td>
+          <td class="mut small">${esc(b.motivo || b.why || "")} · plazo ${esc(b.plazo)}</td></tr>`).join("")}
+      </tbody></table></div>
+      ${inf.bloques.filter((b) => b.lineas.length).map((b) => `<div class="scroll"><table class="tbl fi-lots">
+        <thead><tr><th>${esc(b.modelo)} · ${esc(b.bloque.replace("_", " "))}</th><th>Entidad</th>
+        <th class="num">Saldo</th><th>Regla</th><th class="num">Valor</th></tr></thead><tbody>
+        ${b.lineas.map((x) => `<tr><td>${esc(x.ticker)}${x.clave !== x.ticker ? ` <span class="mut small">${esc(x.clave)}</span>` : ""}</td>
+          <td>${esc(x.entidad || "—")} ${x.pais ? `(${esc(x.pais)})` : `<span class="mut small">${esc(x.situacion)}</span>`}</td>
+          <td class="num">${qty(x.qty)}</td><td class="mut small">${esc(x.regla)}</td>
+          <td class="num">${nulo(x.valor, x.why)}</td></tr>`).join("")}</tbody></table></div>`).join("")}
+      ${(d.entidades || []).length ? `<p class="mut small">Entidades apuntadas: ${d.entidades.map((x) =>
+        `${esc(x.clave)} → ${esc(x.entidad || "—")} (${esc(x.pais)}) <button type="button" class="ghost" data-irpf-ent-del="${esc(x.clave)}" title="Quitar">×</button>`).join(" · ")}</p>` : ""}
+      ${(d.declarados || []).length ? `<p class="mut small">Declarado: ${d.declarados.map((x) =>
+        `${x.ano} · ${esc(x.modelo)} ${esc(x.bloque.replace("_", " "))}: ${eur(x.valor)} <button type="button" class="ghost" data-irpf-dec-del="${x.ano}|${esc(x.modelo)}|${esc(x.bloque)}" title="Quitar">×</button>`).join(" · ")}</p>` : ""}
+      <p class="mut small">${esc(inf.nota_sanciones)} Supuestos: ${inf.supuestos.map(esc).join(" ")}</p>` : "";
     const aplicado = arr.aplicado.map((a) =>
       fila(`Saldo ${a.ano_origen == null ? "sin año" : a.ano_origen} (${esc(CAJON_ES[a.cajon])}) contra ${esc(CAJON_ES[a.contra])}`,
            "−" + eur(a.importe))).join("");
@@ -1070,6 +1119,9 @@
         <th></th></tr></thead><tbody>${traspasos}</tbody></table></div>`
         : `<p class="mut small">Ninguno en ${d.ano}.</p>`}
       ${criptoBlock}
+      ${lucBlock}
+      ${dt9}
+      ${infBlock}
       ${retenc ? `<div class="ex-h" style="margin-top:14px">Retención en reembolsos y ventas de ETF · estimación</div>${retenc}` : ""}
       <p class="mut small"><b>Esto no es asesoramiento fiscal.</b> Los cajones salen de este
         libro; la base y la cuota no conocen las rentas del ahorro de fuera de esta cartera ni
@@ -1089,6 +1141,32 @@
       $("irpf-f-imp").value = "";
       loadIrpf();
     };
+    // F6: entidad de cada valor y último valor declarado del 720/721. Un fallo
+    // se dice en la misma línea, como en los saldos.
+    const enviar = async (url, body) => {
+      const r = await send(url, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({}));
+      $("irpf-i-msg").textContent = r.ok ? "" : (j.error || "No se pudo guardar.");
+      if (r.ok) loadIrpf();
+    };
+    $("irpf-ent-form").onsubmit = (ev) => {
+      ev.preventDefault();
+      enviar("/api/cartera/irpf/entidades", { clave: $("irpf-e-clave").value.trim(),
+        entidad: $("irpf-e-ent").value, pais: $("irpf-e-pais").value });
+    };
+    $("irpf-dec-form").onsubmit = (ev) => {
+      ev.preventDefault();
+      const [modelo, bloque] = $("irpf-d-bloque").value.split("|");
+      enviar("/api/cartera/irpf/declarado", { ano: $("irpf-d-ano").value, modelo, bloque,
+        valor: $("irpf-d-valor").value });
+    };
+    $("irpf").querySelectorAll("[data-irpf-ent-del]").forEach((b) => b.addEventListener("click", () =>
+      enviar("/api/cartera/irpf/entidades", { clave: b.dataset.irpfEntDel, delete: true })));
+    $("irpf").querySelectorAll("[data-irpf-dec-del]").forEach((b) => b.addEventListener("click", () => {
+      const [ano, modelo, bloque] = b.dataset.irpfDecDel.split("|");
+      enviar("/api/cartera/irpf/declarado", { ano, modelo, bloque, delete: true });
+    }));
     $("irpf").querySelectorAll("[data-irpf-del]").forEach((b) => b.addEventListener("click", async () => {
       // Un fallo se dice, como en el alta: repintar sin más dejaría creer que
       // el saldo se quitó.
@@ -2160,16 +2238,25 @@
     // Una recompensa (staking, airdrop) entra sin pagar nada: unidades y su
     // valor de mercado del día, que será su coste fiscal. Sin comisión.
     const rec = side === "recompensa";
+    // F6: herencia y donación van al valor del ISD por título; las liberadas
+    // no tienen precio (el servidor lo deja a 0); los derechos se cuentan por
+    // número de derechos y su precio unitario.
+    const luc = ["donacion", "herencia_in", "donacion_in"].includes(side);
+    const lib = side === "liberadas", der = side === "venta_derechos";
     const importe = div || gasto;
-    $("f-qty-lbl").textContent = div ? "Títulos (opcional)" : tr ? "Participaciones de origen" : "Cantidad";
+    $("f-qty-lbl").textContent = div ? "Títulos (opcional)" : tr ? "Participaciones de origen"
+      : der ? "Número de derechos" : lib ? "Acciones liberadas" : "Cantidad";
     $("f-price-lbl").textContent = importe ? "Importe" : tr ? "Valor liquidativo de origen (opcional)"
-      : rec ? "Valor de mercado por unidad" : "Precio";
-    $("f-price").required = !tr;
+      : rec ? "Valor de mercado por unidad" : luc ? "Valor del ISD por título"
+      : der ? "Precio por derecho" : lib ? "Sin precio" : "Precio";
+    $("f-price").required = !tr && !lib;
+    $("f-price").disabled = lib;
+    if (lib) $("f-price").value = "";
     $("f-dest").required = tr; $("f-dest-qty").required = tr; $("f-dest-nav").required = tr;
     $("f-fee-lbl").textContent = div ? "Retención total" : "Comisión";
     $("f-qty").required = !importe;
     $("f-qty").disabled = gasto;
-    $("f-fee").disabled = gasto || tr || rec;
+    $("f-fee").disabled = gasto || tr || rec || lib;
     $("f-qty").placeholder = div ? "déjalo vacío si sólo sabes el total" : gasto ? "—" : "10";
     $("f-fee").placeholder = div ? "o el desglose de abajo" : "0";
     $("f-price").placeholder = div ? "45.20" : gasto ? "12.00" : "450.20";
@@ -2177,6 +2264,9 @@
     document.querySelectorAll("#add-form .f-div").forEach((x) => (x.hidden = !div));
     document.querySelectorAll("#add-form .f-gasto").forEach((x) => (x.hidden = !gasto));
     document.querySelectorAll("#add-form .f-tr").forEach((x) => (x.hidden = !tr));
+    document.querySelectorAll("#add-form .f-luc").forEach((x) => (x.hidden = !luc));
+    document.querySelectorAll("#add-form .f-lib").forEach((x) => (x.hidden = !lib));
+    document.querySelectorAll("#add-form .f-der").forEach((x) => (x.hidden = !der));
   }
   $("f-side").addEventListener("change", sideMode);
 
@@ -2263,6 +2353,7 @@
     // la casilla en blanco en un cero, así que se queda fuera del cuerpo.
     if (body.quantity === "" && body.side === "div") delete body.quantity;
     if (body.side === "gasto") { delete body.quantity; delete body.fee; }
+    if (body.side === "liberadas") { delete body.price; delete body.fee; }
     // El desglose sólo viaja en un dividendo. Una retención total vacía con
     // desglose se queda fuera del cuerpo: el servidor la calcula como suma.
     if (body.side === "div") {

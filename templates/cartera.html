@@ -96,6 +96,11 @@
               <option value="gasto">Gasto de custodia / administración</option>
               <option value="traspaso">Traspaso entre fondos (art. 94)</option>
               <option value="recompensa">Recompensa cripto (staking / airdrop)</option>
+              <option value="donacion">Donación entregada (art. 33.5 c)</option>
+              <option value="herencia_in">Herencia recibida (valor del ISD)</option>
+              <option value="donacion_in">Donación recibida (valor del ISD)</option>
+              <option value="liberadas">Acciones liberadas (art. 37.1 a)</option>
+              <option value="venta_derechos">Derechos de suscripción transmitidos</option>
             </select></label>
             <label>Fecha<input type="date" id="f-date"></label>
             <label><span id="f-qty-lbl">Cantidad</span><input type="number" id="f-qty" step="any" placeholder="10" required></label>
@@ -130,6 +135,16 @@
               administración y depósito de valores (art. 26.1 a LIRPF). La comisión de gestión
               discrecional de carteras no lo es y no se apunta aquí. El importe va en la divisa
               del valor al que corresponde.</p>
+            <p class="f-luc mut small wide" hidden>Herencia o donación: el precio es el valor
+              por título del Impuesto sobre Sucesiones y Donaciones, que no puede pasar del de
+              mercado (art. 36 LIRPF), y la fecha, la del acto. En una donación entregada, la
+              pérdida de un lote no se computa (art. 33.5 c).</p>
+            <p class="f-lib mut small wide" hidden>Acciones totalmente liberadas: entran sin
+              coste propio; el de las antiguas se reparte entre todas y las nuevas conservan su
+              antigüedad (art. 37.1 a).</p>
+            <p class="f-der mut small wide" hidden>Derechos de suscripción: el importe es
+              ganancia patrimonial entera, sin reducir el coste de las acciones (art. 37.1 a).
+              Cantidad = número de derechos, en el valor del que proceden.</p>
             <button type="submit" class="primary" id="f-submit">Añadir</button>
             <button type="button" class="ghost" id="f-cancel" hidden>Cancelar</button>
           </form>
@@ -278,6 +293,25 @@
             <label>Importe (€) <input type="number" id="irpf-f-imp" step="any" min="0" required></label>
             <button type="submit" class="primary-mini">Apuntar saldo</button>
             <span class="mut small" id="irpf-f-msg"></span>
+          </form>
+          <!-- Modelos 720/721 (F6). El libro no guarda dónde está custodiado
+               cada valor ni qué se declaró: lo apunta la persona. -->
+          <form id="irpf-ent-form" class="fi-bar" style="margin-top:10px">
+            <label>Valor o custodio <input type="text" id="irpf-e-clave" placeholder="ticker · custodio:OKX" required></label>
+            <label>Entidad <input type="text" id="irpf-e-ent" placeholder="bróker o banco"></label>
+            <label>País <input type="text" id="irpf-e-pais" maxlength="2" placeholder="DE" required></label>
+            <button type="submit" class="primary-mini">Apuntar entidad</button>
+          </form>
+          <form id="irpf-dec-form" class="fi-bar" style="margin-top:6px">
+            <label>Año declarado <input type="number" id="irpf-d-ano" step="1" required></label>
+            <label>Bloque <select id="irpf-d-bloque">
+              <option value="720|valores">720 · valores e IIC</option>
+              <option value="720|cuentas">720 · cuentas</option>
+              <option value="720|inmuebles">720 · inmuebles</option>
+              <option value="721|monedas_virtuales">721 · monedas virtuales</option></select></label>
+            <label>Valor declarado (€) <input type="number" id="irpf-d-valor" step="any" min="0" required></label>
+            <button type="submit" class="primary-mini">Apuntar último valor declarado</button>
+            <span class="mut small" id="irpf-i-msg"></span>
           </form>
         </section>
 

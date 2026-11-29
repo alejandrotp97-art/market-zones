@@ -34,6 +34,12 @@ Los tres movimientos y qué toca cada uno:
     compra      sube cantidad, sube coste
     venta       baja cantidad, baja coste, realiza resultado
     dividendo   NO toca ni cantidad ni coste — es renta cobrada, y va aparte
+    liberadas   acciones totalmente liberadas: sube cantidad, NO sube coste;
+                los lotes se reparten conservando su fecha (fase F6)
+    derechos    venta de derechos de suscripción: realiza el importe entero,
+                sin tocar cantidad ni coste (fase F6)
+    herencia y donación recibida: como una compra, al valor declarado;
+                donación entregada: como una venta, a su valor declarado
     traspaso    entre IIC (LIRPF art. 94, fase F4): dos movimientos enlazados
                 por `traspaso_id`. La salida baja cantidad y coste del origen
                 SIN realizar nada; la entrada sube la cantidad del destino y
@@ -61,7 +67,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from .parsing import FAR_FUTURE, ordenar_libro
+from .parsing import FAR_FUTURE, LUCRATIVAS_IN, ordenar_libro
 from .returns import currency_split
 
 BASE_CCY = "EUR"
@@ -133,7 +139,7 @@ def compute(movs, market) -> list[dict]:
                                "lots": [], "realized_fifo": 0.0,
                                "income": 0.0, "n_div": 0, "inc_gap": False,
                                "fees": 0.0, "withheld": 0.0, "n_ops": 0,
-                               "link_gap": False})
+                               "link_gap": False, "lib_gap": False})
         if m.get("name"):
             p["name"] = m["name"]
         if m.get("kind"):
@@ -162,7 +168,37 @@ def compute(movs, market) -> list[dict]:
         else:
             p["fees"] += fee * rate
         p["n_ops"] += 1
-        if m["side"] == "buy":
+        # Fase F6. Una herencia o una donación recibida es una adquisición al
+        # valor del Impuesto sobre Sucesiones (LIRPF art. 36), que es el precio
+        # apuntado: para la cartera, lo mismo que una adquisición corriente.
+        # Una donación entregada sale por la rama de la transmisión, a su valor
+        # declarado: la cartera pierde ese valor como si lo retirase, y así su
+        # resultado FIFO coincide con el `resultado` del FIFO fiscal (la regla
+        # de no computar la pérdida, art. 33.5 c, es solo fiscal: `computable`).
+        side = "buy" if m["side"] in LUCRATIVAS_IN else m["side"]
+        if side == "liberadas":
+            # Acciones totalmente liberadas (art. 37.1 a): el coste total se
+            # reparte entre antiguas y nuevas. Cada lote crece en proporción y
+            # conserva su fecha, igual que en el FIFO fiscal; un lote nuevo a
+            # coste cero al final daría otro resultado en una venta parcial.
+            if p["qty"] > 1e-9:
+                f = (p["qty"] + q) / p["qty"]
+                for lot in p["lots"]:
+                    lot[0] *= f
+                    lot[1] /= f
+            else:
+                p["lib_gap"] = True        # sin acciones de las que procedan
+            p["qty"] += q
+            continue
+        if side == "venta_derechos":
+            # El importe entero es ganancia (art. 37.1 a, tras la Ley 26/2014):
+            # no reduce el coste de las acciones ni toca su cantidad.
+            if rate is not None:
+                gana = (q * px - fee) * rate
+                p["realized"] += gana
+                p["realized_fifo"] += gana
+            continue
+        if side == "buy":
             p["qty"] += q
             p["cost_n"] += q * px + fee
             if rate is not None:
@@ -173,7 +209,7 @@ def compute(movs, market) -> list[dict]:
                 # repartir la comisión otra vez.
                 p["lots"].append([q, (q * px + fee) * rate / q if q > 1e-12 else 0.0,
                                   m["date"] or "", m["id"]])
-        elif m["side"] == "traspaso_out":
+        elif side == "traspaso_out":
             sell = min(q, p["qty"]) if p["qty"] > 1e-9 else 0.0
             p["oversold"] += q - sell
             piezas = _take_fifo(p["lots"], sell)
@@ -186,7 +222,7 @@ def compute(movs, market) -> list[dict]:
             # el coste que hereda estaría incompleto.
             transito[m.get("traspaso_id")] = {"piezas": piezas, "coste": coste, "qty": sell,
                                              "gap": p["fx_gap"] or q - sell > 1e-9}
-        elif m["side"] == "traspaso_in":
+        elif side == "traspaso_in":
             t = transito.pop(m.get("traspaso_id"), None) if m.get("traspaso_id") else None
             p["qty"] += q
             if t is None or t["qty"] <= 1e-12:
@@ -230,10 +266,11 @@ def compute(movs, market) -> list[dict]:
         # Una sola puerta para toda la columna en euros, para que invested,
         # market_value y unreal estén los tres o no esté ninguno — nunca una
         # fila mezclada, que se lee como una pérdida.
-        gap = p["fx_gap"] or p["link_gap"]
+        gap = p["fx_gap"] or p["link_gap"] or p["lib_gap"]
         why = (None if not open_pos else
                "moneda desconocida" if not cu else
                "traspaso sin salida enlazada" if p["link_gap"] else
+               "acciones liberadas sin acciones antiguas en el libro" if p["lib_gap"] else
                "sin tipo de cambio" if rate_now is None or p["fx_gap"] else
                "sin precio" if last_n is None else None)
         valued = open_pos and why is None

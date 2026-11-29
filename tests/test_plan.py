@@ -129,6 +129,49 @@ def test_ningun_texto_fiscal_es_una_orden():
         assert verbo not in texto, f"aparece «{verbo}»"
 
 
+def test_ningun_texto_fiscal_de_f6_es_una_orden():
+    """F6: donación, herencia, derechos, liberadas, DT 9ª y modelos 720/721.
+    Un libro que pasa por cada rama que escribe algo, claves incluidas."""
+    import pandas as pd
+
+    from cartera.irpf.ejercicio import ejercicio
+    from cartera.irpf.informativas import modelos_720_721
+    from cartera.irpf.lotes import hechos_fiscales, publicar
+
+    class Mercado:
+        def warm(self, t): pass
+        def currency(self, t): return "EUR"
+        def base_factor(self, c): return (c, 1.0)
+        def fx_series(self, c): return None
+        def fx_now(self, c): return 1.0
+        def last_price(self, t): return 1.0
+        def price_series(self, t):
+            return pd.Series([100.0], index=pd.to_datetime(["2025-12-31"])) if t == "AAA" else None
+
+    def m(i, side, q, px, date, tk="AAA", kind=""):
+        return {"id": i, "date": date, "ticker": tk, "side": side, "quantity": q,
+                "price": px, "fee": 0.0, "name": "", "kind": kind, "source_id": None}
+
+    movs = [m(1, "buy", 10, 1, "1990-01-01"), m(2, "buy", 10, 20, "2024-01-01"),
+            m(3, "liberadas", 2, 0, "2024-06-01"), m(4, "venta_derechos", 10, 1, "2025-01-02"),
+            m(5, "donacion", 12, 5, "2025-02-01"), m(6, "herencia_in", 1000, 60, "2023-01-01"),
+            m(7, "sell", 1, 70, "2025-03-01"), m(8, "donacion_in", 1, 5, "2025-03-02", "BBB"),
+            m(9, "liberadas", 1, 0, "2025-03-03", "CCC"),
+            m(10, "buy", 1, 100, "2025-01-01", "BTC-EUR", "Cripto")]
+    hechos = hechos_fiscales(movs, Mercado())
+    salidas = [publicar(h) for h in hechos] + [ejercicio(hechos, 2025), ejercicio(hechos, 2023)]
+    ent = {"AAA": {"entidad": "X", "pais": "DE"}, "BBB": {"entidad": "Y", "pais": "ES"}}
+    dec = [{"ano": 2024, "modelo": "720", "bloque": "valores", "valor": 1.0}]
+    for hoy in ("2026-02-01", "2025-06-01"):
+        salidas.append(modelos_720_721(movs, 2025, Mercado(), ent, dec, hoy=hoy))
+    salidas.append(modelos_720_721(movs, 2025, Mercado(), {}, (), hoy="2026-02-01"))
+    texto = " ".join(_textos(salidas)).lower()
+    assert "dt 9ª" in texto and "pacto sucesorio" in texto and "c-788/19" in texto
+    assert "sts 616/2024" in texto and "101.6" in texto and "falta la entidad" in texto
+    for verbo in VERBOS_DE_ORDEN:
+        assert verbo not in texto, f"aparece «{verbo}»"
+
+
 # ── cuándo se calla ───────────────────────────────────────────────────────
 def test_una_cartera_sana_no_genera_ruido():
     assert attention(facts()) == []

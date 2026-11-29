@@ -314,7 +314,10 @@ def goal_progress(goal, value, contributed_12m=None):
 # perfectamente válida y no un fallo del diario.
 SIDE_TXT = {"buy": "Compra", "sell": "Venta", "div": "Dividendo", "gasto": "Gasto de custodia",
             "traspaso_out": "Traspaso (salida)", "traspaso_in": "Traspaso (entrada)",
-            "recompensa": "Recompensa (staking / airdrop)"}
+            "recompensa": "Recompensa (staking / airdrop)",
+            "donacion": "Donación entregada", "donacion_in": "Donación recibida",
+            "herencia_in": "Herencia", "liberadas": "Acciones liberadas",
+            "venta_derechos": "Derechos de suscripción transmitidos"}
 # Salto mínimo sobre el último máximo contado para que otro merezca una línea.
 HIGH_STEP = 0.10
 
@@ -392,6 +395,9 @@ def _mov_detail(m):
     if m.get("side") == "gasto":
         # Un gasto va con cantidad 0 y el importe en `price`: «0 a 12» no dice nada.
         return f"{(px or 0):,.2f} €".replace(",", ".")
+    if m.get("side") == "liberadas":
+        # Sin precio propio: el coste sale de repartir el de las antiguas.
+        return f"{(q or 0):g} sin coste propio"
     if q is None or px is None:
         return ""
     return f"{q:g} a {px:g}"

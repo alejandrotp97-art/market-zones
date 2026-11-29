@@ -58,9 +58,10 @@ from __future__ import annotations
 import calendar
 import datetime
 
-from ..parsing import FAR_FUTURE, instrument_kind, ordenar_libro, symbol_isin
+from ..parsing import FAR_FUTURE, LUCRATIVAS_IN, instrument_kind, ordenar_libro, symbol_isin
 from ..positions import fx_lookup
 from . import cripto as _cripto
+from . import lucrativas as _lucrativas
 from .normativa import PARAMETROS
 from .traspasos import TEXTO_TRASPASO, retencion_estimada
 
@@ -247,6 +248,26 @@ def hechos_fiscales(movs, market) -> list[dict]:
             continue
 
         cola = colas.setdefault(clave, [])
+        side = m["side"]
+        if side in LUCRATIVAS_IN:
+            # Herencia o donación recibida (R14): una adquisición al valor del
+            # ISD con la fecha del acto. Sigue por la rama de la adquisición,
+            # que crea el lote y, como cualquier adquisición, puede diferir una
+            # pérdida anterior (R7, supuesto en `lucrativas.SUPUESTOS`).
+            hechos.append(_lucrativas.adquisicion(base, m, q, px, fee, rate))
+            side = "buy"
+        if side == "liberadas":
+            hechos.append(_lucrativas.repartir_liberadas(cola, base, q))
+            continue
+        if side == "venta_derechos":
+            hechos.append(_lucrativas.venta_derechos(base, q, px, fee, rate, m.get("kind")))
+            continue
+        if side == "donacion":
+            h = _transmitir(cola, base, q, px, fee, rate, m.get("kind"), abiertas,
+                            r7=False, why_rate=cr and cr["why"])
+            _lucrativas.donar(h)
+            hechos.append(h)
+            continue
         if m["side"] == "recompensa":
             # Staking o airdrop: se adquiere al valor de mercado del día de la
             # recepción, que es su coste. El ingreso va aparte, sin cajón,
@@ -275,14 +296,14 @@ def hechos_fiscales(movs, market) -> list[dict]:
         if m["side"] == "traspaso_in":
             _entrada_traspaso(m, cola, q, fecha, transito)
             continue
-        if m["side"] == "buy":
+        if side == "buy":
             # Coste UNITARIO con la comisión dentro (art. 35.1.b). Sin cambio,
             # el lote existe igual —los títulos sí se tienen— pero su coste en
             # euros es None, y cualquier transmisión que lo gaste lo hereda.
             unit = ((q * px + fee) * rate / q) if (rate is not None and q > 1e-12) else (
                 0.0 if rate is not None else None)
             lote = {"qty": q, "unit": unit, "fecha": fecha or None, "ticker": t,
-                    "id": m["id"], "libre": q, "diferidas": []}
+                    "id": m["id"], "libre": q, "diferidas": [], "origen": m["side"]}
             cola.append(lote)
             f = _fecha_valida(fecha)
             pend = abiertas.get(clave, [])
@@ -343,7 +364,8 @@ def _transmitir(cola, base, q, px, fee, rate, kind, abiertas, r7=True, why_rate=
         else:
             coste += take * lote["unit"]
         gastados.append({"qty": take, "fecha": lote["fecha"], "ticker": lote["ticker"],
-                         "coste": (None if lote["unit"] is None else take * lote["unit"])})
+                         "coste": (None if lote["unit"] is None else take * lote["unit"]),
+                         "origen": lote.get("origen")})
         # Lo diferido viaja con el lote: sale en la proporción de títulos
         # que salen de él.
         frac = take / lote["qty"]
@@ -498,6 +520,15 @@ def publicar(h: dict) -> dict:
     if "lotes" in h:
         out["lotes"] = [{**l, "qty": r(l["qty"], 6), "coste": r(l["coste"])}
                         for l in h["lotes"]]
+    if h.get("donacion"):
+        dn = h["donacion"]
+        out["donacion"] = {**dn, "perdida_no_computable": r(dn["perdida_no_computable"]),
+                           "lotes": [{k: (r(v, 6) if k == "qty" else r(v) if k in (
+                               "coste", "valor", "resultado", "computable") else v)
+                               for k, v in x.items()} for x in dn["lotes"]]}
+    for k in ("valor", "gastos_adquisicion"):
+        if k in out and isinstance(out[k], float):
+            out[k] = r(out[k])
     d = h.get("perdida_diferida")
     if d:
         out["perdida_diferida"] = {

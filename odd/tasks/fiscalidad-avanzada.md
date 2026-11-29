@@ -31,7 +31,7 @@ El detalle normativo (reglas R1–R17, invariantes §3, fases §4) está en `doc
 | T4 | S0, S4 | delegado (contexto) | hecho (29 tests + 2 de etiquetas) | ver git log |
 | T5 | S0, S5 | delegado (contexto) | hecho (26 tests) | ver git log |
 | T6 | S0, S6 | delegado (contexto) | hecho | ver git log |
-| T7 | S0, S7 | delegado (contexto) | pendiente | |
+| T7 | S0, S7 | delegado (contexto) | hecho | ver git log |
 | T8 | S0, S8 | delegado (contexto) | pendiente | |
 | T9 | S0, S9 | delegado (contexto) | pendiente | |
 
@@ -52,3 +52,4 @@ Ruta: el padre escribe T1. De T2 en adelante va un escritor acotado por tarea, e
 - **L11** Evaluación nativa de `bc15767..870cd4c`: alto y review_due. Se deja pendiente junto con la de T3, por el mismo motivo (el revisor no tiene créditos). Cuando vuelvan, una sola revisión cubrirá el tramo desde `bc15767`.
 - **L12** T5 hecho. Un traspaso son dos movimientos, `traspaso_out` y `traspaso_in`, unidos por `traspaso_id`. Las reglas `parsing.signo_titulos` y `parsing.ordenar_libro` las comparten compute(), el FIFO fiscal, las alertas y dashboard; cambia código que ya usan las vistas existentes (riesgo 3). Los lotes de compute() llevan ahora un 4.º elemento, el id. Lagunas: los fondos `0P` no tienen ISIN, así que el aviso de fondo extranjero solo sale si hay ISIN; el simulador sigue mirando solo las compras.
 - **L13** T6 hecho, sin reescribir datos guardados: el motor fiscal lee cada par de OKX como permuta. USDC y USDT tienen cola propia y se valoran a la par con el cambio EUR/USD. La comisión no reduce cantidades, porque okx.py no guarda en qué moneda se cobró. `recompensa` no se suma a ningún cajón hasta confirmar si va al art. 25.2 o al 25.4. Laguna: en la vista de cartera, una recompensa cuenta como dinero aportado (`_vista_cartera`), y eso distorsiona la rentabilidad TWR. Las cifras reales de los ejercicios con OKX cambiarán.
+- **L14** T7 hecho. Corrección al plan: el umbral de 50.000 € del 720/721 es conjunto por bloque, sumando todas las entidades extranjeras (RGAT). Los valores cotizados se valoran por la media del 4.º trimestre (Ley 19/1991, arts. 13 y 15) y las IIC por el valor liquidativo a 31-12. Tablas nuevas: `irpf_entidades` e `irpf_720_declarado`. compute() conoce ya los sides nuevos, y la identidad con el FIFO fiscal se mantiene.
