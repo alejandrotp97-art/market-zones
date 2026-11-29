@@ -170,7 +170,7 @@ def test_export_omits_the_instrument_type_on_purpose():
     header = _export_bytes(db).data.decode("utf-8-sig").splitlines()[0]
 
     assert header == ("fecha,ticker,nombre,tipo,cantidad,precio,comision,nota,"
-                      "pais_div,ret_origen,ret_es")
+                      "pais_div,ret_origen,ret_es,traspaso_id")
     assert "kind" not in header and "tipo_activo" not in header
 
 
@@ -207,7 +207,8 @@ def test_export_of_an_empty_book_is_a_header_not_an_error():
     r = _export_bytes(db)
     assert r.status_code == 200
     assert r.data.decode("utf-8-sig").strip() == ("fecha,ticker,nombre,tipo,cantidad,precio,"
-                                                  "comision,nota,pais_div,ret_origen,ret_es")
+                                                  "comision,nota,pais_div,ret_origen,ret_es,"
+                                                  "traspaso_id")
 
 
 # ── copia de seguridad ────────────────────────────────────────────────────

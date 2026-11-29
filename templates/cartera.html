@@ -94,6 +94,7 @@
               <option value="sell">Venta</option>
               <option value="div">Dividendo / cupón</option>
               <option value="gasto">Gasto de custodia / administración</option>
+              <option value="traspaso">Traspaso entre fondos (art. 94)</option>
             </select></label>
             <label>Fecha<input type="date" id="f-date"></label>
             <label><span id="f-qty-lbl">Cantidad</span><input type="number" id="f-qty" step="any" placeholder="10" required></label>
@@ -113,7 +114,17 @@
               placeholder="US" autocomplete="off" title="Código ISO de dos letras del país que pagó el dividendo"></label>
             <label class="f-div" hidden>Retención en origen<input type="number" id="f-ret-origen" step="any" min="0" placeholder="opcional"></label>
             <label class="f-div" hidden>Retención española<input type="number" id="f-ret-es" step="any" min="0" placeholder="opcional"></label>
+            <!-- Traspaso entre IIC (F4): el instrumento de arriba es el fondo de
+                 ORIGEN; estas casillas, el de destino. El coste del destino no se
+                 teclea: lo hereda de los lotes del origen. -->
+            <label class="f-tr wide" hidden>Fondo de destino — ISIN o símbolo<input type="text" id="f-dest"
+              placeholder="ES0165142037 · 0P0000…" autocomplete="off"></label>
+            <label class="f-tr" hidden>Participaciones de destino<input type="number" id="f-dest-qty" step="any" min="0"></label>
+            <label class="f-tr" hidden>Valor liquidativo de destino<input type="number" id="f-dest-nav" step="any" min="0"></label>
             <label>Nota<input type="text" id="f-note" placeholder="opcional"></label>
+            <p class="f-tr mut small wide" hidden>Traspaso entre fondos de inversión (LIRPF art. 94):
+              sin transmisión ni resultado. Los lotes pasan al destino con su fecha y su coste
+              originales. Los ETF quedan fuera de este régimen.</p>
             <p class="f-gasto mut small wide" hidden>Solo son deducibles los gastos de
               administración y depósito de valores (art. 26.1 a LIRPF). La comisión de gestión
               discrecional de carteras no lo es y no se apunta aquí. El importe va en la divisa

@@ -42,15 +42,26 @@ propia transmisión gasta ya no está— y lo adquirido DESPUÉS, hasta el día 
 Cada transmisión lleva `resultado` (el de la operación, sin tocar) y
 `computable` (lo que integra su año: el resultado menos lo diferido, más lo
 diferido de otras transmisiones que esta trae de vuelta).
+
+Traspaso entre IIC (R8, art. 94; fase F4)
+-----------------------------------------
+No es una transmisión: no hay resultado. La salida (`traspaso_out`) gasta los
+lotes del origen en orden FIFO y la entrada (`traspaso_in`, mismo
+`traspaso_id`) los recibe con su fecha y su coste originales, repartidos en
+proporción a las participaciones del destino, y los INSERTA en la cola del
+destino en su posición por fecha original: la siguiente transmisión del
+destino gasta el lote más antiguo, venga de donde venga. Lo diferido por R7
+que lleva un lote viaja con él. Queda un hecho `traspaso` para el ejercicio.
 """
 from __future__ import annotations
 
 import calendar
 import datetime
 
-from ..parsing import FAR_FUTURE, instrument_kind, symbol_isin
+from ..parsing import FAR_FUTURE, instrument_kind, ordenar_libro, symbol_isin
 from ..positions import fx_lookup
 from .normativa import PARAMETROS
+from .traspasos import TEXTO_TRASPASO, retencion_estimada
 
 _EPS = 1e-9
 
@@ -176,9 +187,12 @@ def hechos_fiscales(movs, market) -> list[dict]:
     # Pérdidas con parte sin cubrir y la ventana aún abierta hacia delante.
     abiertas: dict[str, list[dict]] = {}
     hechos: list[dict] = []
-    # El mismo orden que `compute()`: sin fecha al final, y a igualdad de fecha
-    # por id. Si el orden difiriera, el lote «más antiguo» también.
-    for m in sorted(movs, key=lambda r: (r["date"] or FAR_FUTURE, r["id"])):
+    # Lotes en tránsito de un traspaso, por `traspaso_id`.
+    transito: dict = {}
+    # El mismo orden que `compute()` (`ordenar_libro`): sin fecha al final, a
+    # igualdad de fecha por id, y la entrada de un traspaso tras su salida. Si
+    # el orden difiriera, el lote «más antiguo» también.
+    for m in ordenar_libro(movs):
         t = m["ticker"]
         clave, homog = clave_homogenea(t)
         q = float(m["quantity"] or 0.0)
@@ -224,6 +238,12 @@ def hechos_fiscales(movs, market) -> list[dict]:
             continue
 
         cola = colas.setdefault(clave, [])
+        if m["side"] == "traspaso_out":
+            _salida_traspaso(m, cola, base, q, transito, hechos)
+            continue
+        if m["side"] == "traspaso_in":
+            _entrada_traspaso(m, cola, q, fecha, transito)
+            continue
         if m["side"] == "buy":
             # Coste UNITARIO con la comisión dentro (art. 35.1.b). Sin cambio,
             # el lote existe igual —los títulos sí se tienen— pero su coste en
@@ -291,7 +311,8 @@ def hechos_fiscales(movs, market) -> list[dict]:
              "coste": coste_out, "importe": importe, "resultado": resultado,
              "computable": None if resultado is None else resultado + integrado,
              "perdida_diferida": None, "perdida_integrada": integradas,
-             "ventana_hasta": None, "why": why}
+             "ventana_hasta": None, "why": why,
+             "retencion_estimada": retencion_estimada(t, m.get("kind"), resultado)}
         hechos.append(h)
         v = ventana(fecha, cotiza(t, m.get("kind"))) if (
             resultado is not None and resultado < -_EPS and sell > _EPS) else None
@@ -309,7 +330,87 @@ def hechos_fiscales(movs, market) -> list[dict]:
             if falta > _EPS:
                 abiertas.setdefault(clave, []).append(
                     {"hecho": h, "qty": falta, "por_titulo": por_titulo, "hasta": v[1]})
+    for t in transito.values():
+        t["hecho"]["why"] = t["hecho"]["why"] or "traspaso sin entrada enlazada"
     return hechos
+
+
+def _salida_traspaso(m, cola, base, q, transito, hechos):
+    """Gasta del origen, en orden FIFO, los lotes que el traspaso se lleva.
+
+    Un lote gastado a medias se parte: la parte que se va lleva su fracción de
+    lo diferido (R7) y la que se queda, el resto. `libre` (lo que aún puede
+    absorber una pérdida diferida) se reparte con la misma regla que en una
+    transmisión: lo ocupado sale primero.
+    """
+    held = sum(l["qty"] for l in cola)
+    sell = min(q, held) if held > _EPS else 0.0
+    piezas, left = [], sell
+    while left > 1e-12 and cola:
+        lote = cola[0]
+        take = min(left, lote["qty"])
+        frac = take / lote["qty"]
+        van = []
+        for e in lote["diferidas"]:
+            parte = e["importe"] * frac
+            e["importe"] -= parte
+            van.append({**e, "importe": parte})
+        resto = lote["qty"] - take
+        libre_queda = min(lote["libre"], resto)
+        piezas.append({"qty": take, "unit": lote["unit"], "fecha": lote["fecha"],
+                       "ticker": lote["ticker"], "id": lote["id"],
+                       "libre": lote["libre"] - libre_queda, "diferidas": van})
+        lote["qty"], lote["libre"] = resto, libre_queda
+        left -= take
+        if lote["qty"] <= 1e-12:
+            cola.pop(0)
+    sin_coste = any(p["unit"] is None for p in piezas)
+    falta = q - sell
+    h = {**base, "tipo": "traspaso", "traspaso_id": m.get("traspaso_id"),
+         "origen": m["ticker"], "destino": None, "clave_destino": None,
+         "qty_origen": sell, "qty_destino": None,
+         "coste": None if (sin_coste or falta > _EPS) else sum(p["qty"] * p["unit"] for p in piezas),
+         "lotes": [{"qty": p["qty"], "fecha": p["fecha"], "ticker": p["ticker"],
+                    "coste": None if p["unit"] is None else p["qty"] * p["unit"]}
+                   for p in piezas],
+         "antiguedad": min((p["fecha"] for p in piezas if p["fecha"]), default=None),
+         "retencion_estimada": {"importe": 0.0, "texto": TEXTO_TRASPASO, "etiqueta": None},
+         "why": ("traspaso de más participaciones de las que hay en el libro" if falta > _EPS
+                 else "un lote sin tipo de cambio en su fecha de adquisición" if sin_coste
+                 else None)}
+    hechos.append(h)
+    if m.get("traspaso_id"):
+        transito[m["traspaso_id"]] = {"piezas": piezas, "qty": sell, "hecho": h}
+    elif h["why"] is None:
+        h["why"] = "traspaso sin entrada enlazada"
+
+
+def _entrada_traspaso(m, cola, q, fecha, transito):
+    """Recibe los lotes del origen en su posición por fecha original."""
+    t = transito.pop(m.get("traspaso_id"), None) if m.get("traspaso_id") else None
+    if t is None or t["qty"] <= _EPS:
+        # Sin salida enlazada las participaciones existen, pero su coste no se
+        # sabe: el lote va sin coste y cualquier transmisión que lo gaste
+        # queda sin resultado, con su `why`, en vez de inventarlo.
+        _insertar(cola, {"qty": q, "unit": None, "fecha": fecha or None, "ticker": m["ticker"],
+                         "id": m["id"], "libre": 0.0, "diferidas": []})
+        return
+    r = q / t["qty"]
+    for p in t["piezas"]:
+        _insertar(cola, {**p, "qty": p["qty"] * r, "libre": p["libre"] * r,
+                         "unit": None if p["unit"] is None else p["unit"] / r})
+    h = t["hecho"]
+    h["destino"], h["qty_destino"] = m["ticker"], q
+    h["clave_destino"] = clave_homogenea(m["ticker"])[0]
+
+
+def _insertar(cola, lote):
+    """Inserta por (fecha original, id): ni al final ni reordenando lo demás."""
+    k = (lote["fecha"] or FAR_FUTURE, lote["id"])
+    i = 0
+    while i < len(cola) and (cola[i]["fecha"] or FAR_FUTURE, cola[i]["id"]) <= k:
+        i += 1
+    cola.insert(i, lote)
 
 
 def publicar(h: dict) -> dict:
@@ -326,7 +427,10 @@ def publicar(h: dict) -> dict:
               "gastos", "rendimiento", "cobrado", "ret_origen", "ret_es"):
         if k in out:
             out[k] = r(out[k])
-    for k in ("qty", "sobrevendido"):
+    if out.get("retencion_estimada"):
+        out["retencion_estimada"] = {**out["retencion_estimada"],
+                                     "importe": r(out["retencion_estimada"]["importe"])}
+    for k in ("qty", "sobrevendido", "qty_origen", "qty_destino"):
         if k in out:
             out[k] = r(out[k], 6)
     if "lotes" in h:

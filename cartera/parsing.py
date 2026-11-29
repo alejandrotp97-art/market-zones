@@ -44,13 +44,20 @@ COLSYN = {
     "div_pais": {"pais_div", "pais div", "pais origen", "pais del emisor", "div_pais"},
     "ret_origen": {"ret_origen", "retencion origen", "retencion en origen"},
     "ret_es": {"ret_es", "retencion espana", "retencion espanola"},
+    # Enlace de las dos patas de un traspaso entre IIC (fase F4). Solo el
+    # nombre propio: una columna «Traspaso» de un extracto no es un enlace.
+    "traspaso_id": {"traspaso_id", "id traspaso"},
 }
 
 # Las tres columnas del desglose van AL FINAL: un fichero exportado antes de
 # F3 (las ocho primeras) se sigue reconociendo como propio al importarlo.
 CARTERA_EXPORT_COLS_V1 = ["fecha", "ticker", "nombre", "tipo", "cantidad", "precio",
                           "comision", "nota"]
-CARTERA_EXPORT_COLS = [*CARTERA_EXPORT_COLS_V1, "pais_div", "ret_origen", "ret_es"]
+CARTERA_EXPORT_COLS_V2 = [*CARTERA_EXPORT_COLS_V1, "pais_div", "ret_origen", "ret_es"]
+# F4 añade el enlace del traspaso, también al final: las dos cabeceras de
+# antes se siguen reconociendo como propias.
+CARTERA_EXPORT_COLS = [*CARTERA_EXPORT_COLS_V2, "traspaso_id"]
+CARTERA_EXPORT_HEADERS = (CARTERA_EXPORT_COLS, CARTERA_EXPORT_COLS_V2, CARTERA_EXPORT_COLS_V1)
 
 _ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
 # El identificador de Morningstar de un fondo sin bolsa, con o sin la plaza:
@@ -188,6 +195,49 @@ _SIDE_CODES = {"c": "buy", "b": "buy", "+": "buy",
                "d": "div"}
 
 
+# Las dos patas de un traspaso entre IIC (F4) solo se reconocen por su código
+# EXACTO, nunca por palabras sueltas: un extracto que dice «Traspaso salida» se
+# ha leído siempre como venta, y cambiarlo ahora reinterpretaría ficheros que
+# ya se importaron. El traspaso de verdad lleva además su `traspaso_id`.
+_TRASPASO_CODES = {"traspaso_out": "traspaso_out", "traspaso_in": "traspaso_in",
+                   "traspaso_salida": "traspaso_out", "traspaso_entrada": "traspaso_in"}
+TRASPASO_SIDES = ("traspaso_out", "traspaso_in")
+
+
+def signo_titulos(side) -> int:
+    """+1 si el movimiento suma títulos, −1 si los resta, 0 si no los toca.
+
+    Un solo sitio para la regla que antes se repetía como `1 if buy else −1`:
+    con el traspaso, la entrada suma aunque no sea una compra. Lo que no se
+    conoce sigue restando, que era el comportamiento de siempre.
+    """
+    if side in ("div", "gasto"):
+        return 0
+    return 1 if side in ("buy", "traspaso_in") else -1
+
+
+def ordenar_libro(movs):
+    """Los movimientos en el orden en que se recorre el libro.
+
+    Sin fecha al final y, a igualdad, por id. La entrada de un traspaso va
+    siempre DESPUÉS de su salida, aunque un CSV la traiga con un id menor o una
+    fecha anterior: sus lotes salen de la salida, y procesarla antes la dejaría
+    sin nada que heredar. `compute()` y el FIFO fiscal usan esta misma función
+    para que el lote «más antiguo» sea el mismo en los dos.
+    """
+    salida = {m.get("traspaso_id"): (m["date"] or FAR_FUTURE, m["id"]) for m in movs
+              if m.get("side") == "traspaso_out" and m.get("traspaso_id")}
+
+    def clave(m):
+        k = (m["date"] or FAR_FUTURE, m["id"])
+        if m.get("side") == "traspaso_in" and m.get("traspaso_id") in salida:
+            k = max(k, salida[m["traspaso_id"]])
+            return (k[0], 1, k[1], m["id"])
+        return (k[0], 0, k[1], m["id"])
+
+    return sorted(movs, key=clave)
+
+
 def norm_side(v, qty=None):
     """Dirección del movimiento: código exacto, palabras enteras, signo, y compra.
 
@@ -206,6 +256,8 @@ def norm_side(v, qty=None):
         return sign
     if s in _SIDE_CODES:
         return _SIDE_CODES[s]
+    if s in _TRASPASO_CODES:
+        return _TRASPASO_CODES[s]
     words = set(re.findall(r"[a-z]+", s))
     for side in ("div", "gasto", "sell", "buy"):       # renta > gasto > venta > compra
         if words & _SIDE_WORDS[side]:
@@ -216,7 +268,8 @@ def norm_side(v, qty=None):
 # El texto que se escribe en el CSV y el que se lee en pantalla. Palabra
 # completa, nunca un código de una letra: una "d" suelta en una hoja de cálculo
 # está a un dedazo de ser otra cosa.
-SIDE_ES = {"buy": "compra", "sell": "venta", "div": "dividendo", "gasto": "gasto"}
+SIDE_ES = {"buy": "compra", "sell": "venta", "div": "dividendo", "gasto": "gasto",
+           "traspaso_out": "traspaso_salida", "traspaso_in": "traspaso_entrada"}
 
 # El país de un dividendo: ISO 3166-1 alfa-2, que es lo que usan el modelo 100
 # y los convenios. Un nombre («Estados Unidos») no se traduce: adivinarlo es

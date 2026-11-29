@@ -61,9 +61,12 @@ from cartera.irpf.ejercicio import CAJONES as _IRPF_CAJONES
 from cartera.irpf.ejercicio import ejercicio as _irpf_ejercicio
 from cartera.irpf.lotes import hechos_fiscales as _hechos_fiscales
 from cartera.irpf.lotes import publicar as _hecho_publico
+from cartera.irpf.traspasos import motivo_no_traspasable as _motivo_no_traspasable
+from cartera.irpf.traspasos import validar as _validar_traspaso
 from cartera.lookthrough import sector_exposure as _sector_exposure
 from cartera.lookthrough import xray as _xray
-from cartera.parsing import CARTERA_EXPORT_COLS, CARTERA_EXPORT_COLS_V1, COLSYN
+from cartera.parsing import CARTERA_EXPORT_COLS, CARTERA_EXPORT_HEADERS, COLSYN
+from cartera.parsing import TRASPASO_SIDES as _TRASPASO_SIDES
 from cartera.parsing import csv_num as _csv_num
 from cartera.parsing import csv_text as _csv_text
 from cartera.parsing import csv_text_read as _csv_text_read
@@ -78,6 +81,7 @@ from cartera.parsing import norm_pais as _norm_pais
 from cartera.parsing import norm_side as _norm_side
 from cartera.parsing import num as _num
 from cartera.parsing import side_es as _side_es
+from cartera.parsing import signo_titulos as _signo_titulos
 from cartera.parsing import sniff_sep as _sniff_sep
 from cartera.parsing import symbol_isin as _symbol_isin
 from cartera.periods import WINDOWS as _PERIOD_WINDOWS
@@ -1057,6 +1061,10 @@ def _cartera_conn():
     for col, tipo in (("div_pais", "TEXT"), ("ret_origen", "REAL"), ("ret_es", "REAL")):
         if col not in have:
             c.execute(f"ALTER TABLE movements ADD COLUMN {col} {tipo}")
+    # Enlace de las dos patas de un traspaso entre IIC (fase F4). Igual de
+    # aditiva: NULL en todo lo anterior, que no es ningún traspaso.
+    if "traspaso_id" not in have:
+        c.execute("ALTER TABLE movements ADD COLUMN traspaso_id TEXT")
     # El TER no lo publica el endpoint de cotizaciones que usa este panel, y no
     # se inventa: lo escribe quien tiene el folleto delante. Tabla aparte y no
     # una columna en `movements` porque es una propiedad del INSTRUMENTO, no de
@@ -1981,8 +1989,7 @@ def _parse_upload(filename: str, data: bytes):
     # un extracto del banco —CSV o XLSX, que caen los dos aquí— ese apóstrofo
     # es del banco y quitarlo borra un carácter real. Va ANTES del `.strip()`:
     # al revés, una nota que sea sólo un tabulador vuelve como apóstrofo.
-    _des = (_csv_text_read if list(df.columns) in (CARTERA_EXPORT_COLS, CARTERA_EXPORT_COLS_V1)
-            else str)
+    _des = (_csv_text_read if list(df.columns) in CARTERA_EXPORT_HEADERS else str)
     rows, errors = [], []
     # Each distinct LOOKUP —an ISIN, a free-text name with a space, or a
     # Morningstar `0P…` identifier— costs one outbound Yahoo search, so a crafted
@@ -2030,9 +2037,20 @@ def _parse_upload(filename: str, data: bytes):
             if "fee" in cols and _num(row[cols["fee"]]) is not None:
                 extra["fee"] = fee
             desg, fee = _desglose_dividendo(extra, side, fee)
+            # Un traspaso (F4) solo entra con su enlace y entre fondos: sin el
+            # `traspaso_id` la pata no sabe de dónde hereda el coste.
+            tid = None
+            if side in _TRASPASO_SIDES:
+                tid = (str(row[cols["traspaso_id"]]).strip()
+                       if "traspaso_id" in cols and pd.notna(row[cols["traspaso_id"]]) else "")
+                if not tid:
+                    raise ValueError("traspaso sin «traspaso_id» que enlace sus dos patas")
+                motivo = _motivo_no_traspasable(tk, kind)
+                if motivo:
+                    raise ValueError(motivo)
             rows.append({"date": date, "ticker": tk, "side": side, "quantity": qty,
                          "price": price, "fee": fee, "note": note, "name": nm, "kind": kind,
-                         **desg})
+                         "traspaso_id": tid, **desg})
         except Exception as e:
             errors.append(f"fila {int(i) + 2}: {e}")
     if truncated:
@@ -2085,7 +2103,8 @@ def _positions(movs):
 def _cartera_payload():
     with _cartera_conn() as c:
         cur = c.execute("SELECT id,date,ticker,name,kind,side,quantity,price,fee,note,"
-                        "div_pais,ret_origen,ret_es FROM movements ORDER BY date DESC, id DESC")
+                        "div_pais,ret_origen,ret_es,traspaso_id FROM movements "
+                        "ORDER BY date DESC, id DESC")
         cols = [d[0] for d in cur.description]
         movs = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
     # Normalise on READ as well as on write: rows stored before the classifier
@@ -2244,6 +2263,9 @@ def api_cartera_add():
     raw = str(d.get("ticker", "")).strip()
     qty, price = _num(d.get("quantity")), _num(d.get("price"))
     side = _norm_side(d.get("side", "buy"), qty)
+    if side in _TRASPASO_SIDES:
+        return jsonify({"error": "un traspaso se apunta entero, con sus dos fondos, en "
+                                 "/api/cartera/traspaso"}), 400
     # Un dividendo llega como IMPORTE. El extracto de un banco da el total
     # cobrado y muchas veces ni menciona cuántos títulos lo generaron, así que
     # exigir la cantidad obligaría a inventársela. Sin ella, una unidad al
@@ -2283,6 +2305,76 @@ def api_cartera_add():
     return jsonify(_cartera_payload())
 
 
+def _resolver_fondo(c, raw, symbol):
+    """`(ticker, nombre, tipo, isin)` de un fondo tecleado para un traspaso.
+
+    El ISIN se guarda ANTES de traducirlo a símbolo: un `0P…` ya no dice de
+    qué país es el fondo, y es lo que decide el aviso de la CNMV.
+    """
+    tk, name, kind = raw.upper(), "", ""
+    if not symbol:
+        sym, rn, kd = _resolve_symbol(raw)
+        if sym:
+            tk, name, kind = sym, rn, kd
+    if not kind:
+        r = c.execute("SELECT kind, name FROM movements WHERE ticker=? AND kind<>'' "
+                      "ORDER BY id DESC LIMIT 1", (tk,)).fetchone()
+        if r:
+            kind, name = r[0], (name or r[1] or "")
+    return tk, name, _instrument_kind(tk, kind), (raw.upper() if _looks_like_isin(raw) else None)
+
+
+@app.route("/api/cartera/traspaso", methods=["POST"])
+def api_cartera_traspaso():
+    """Apuntar un traspaso entre IIC (LIRPF art. 94; fase F4).
+
+    Se guardan dos movimientos enlazados por un `traspaso_id`: la salida del
+    origen (sus participaciones, que salen del reembolso) y la entrada en el
+    destino (participaciones y valor liquidativo que teclea la persona). El
+    coste del destino NO sale de ese precio: lo hereda de los lotes del origen,
+    en `cartera.positions` y en el FIFO fiscal. El precio de la salida, si no
+    llega, es el valor trasladado entre sus participaciones (misma divisa).
+    """
+    d = request.get_json(force=True, silent=True) or {}
+    o_raw, d_raw = str(d.get("origen", "")).strip(), str(d.get("destino", "")).strip()
+    qty, qty_d = _num(d.get("qty")), _num(d.get("qty_destino"))
+    px_d, px_o = _num(d.get("precio_destino")), _num(d.get("precio_origen"))
+    if not o_raw or not d_raw or qty is None or qty_d is None or px_d is None:
+        return jsonify({"error": "faltan datos: fondo de origen, participaciones, fondo de "
+                                 "destino, sus participaciones y su valor liquidativo"}), 400
+    if qty <= 0 or qty_d <= 0 or px_d <= 0 or (px_o is not None and px_o <= 0):
+        return jsonify({"error": "participaciones y valores liquidativos han de ser positivos"}), 400
+    date = _norm_date(d.get("date")) if d.get("date") else ""
+    with _cartera_conn() as c:
+        tk_o, nm_o, k_o, isin_o = _resolver_fondo(c, o_raw, d.get("symbol"))
+        tk_d, nm_d, k_d, isin_d = _resolver_fondo(c, d_raw, d.get("symbol_destino"))
+        v = _validar_traspaso(tk_o, k_o, tk_d, k_d, isin_o, isin_d)
+        if v["errores"]:
+            return jsonify({"error": "; ".join(v["errores"]), "avisos": v["avisos"]}), 400
+        # Lo que había en el origen ESE día: un traspaso no puede llevarse
+        # participaciones que aún no existían.
+        held = 0.0
+        for side, q, f in c.execute("SELECT side, quantity, date FROM movements WHERE ticker=?",
+                                    (tk_o,)):
+            if not date or (f and f <= date):
+                held += (q or 0.0) * _signo_titulos(side)
+        if qty > held + 1e-9:
+            return jsonify({"error": f"el origen tiene {max(held, 0.0):g} participaciones en "
+                                     f"esa fecha y el traspaso pide {qty:g}"}), 400
+        tid = secrets.token_hex(8)
+        nota = str(d.get("note", "")).strip()
+        c.executemany(
+            "INSERT INTO movements(date,ticker,name,kind,side,quantity,price,fee,note,traspaso_id) "
+            "VALUES(?,?,?,?,?,?,?,0,?,?)",
+            [(date, tk_o, nm_o, k_o, "traspaso_out", qty,
+              px_o if px_o is not None else qty_d * px_d / qty, nota, tid),
+             (date, tk_d, nm_d, k_d, "traspaso_in", qty_d, px_d, nota, tid)])
+    _seed_geo_async(_geo_unknown([tk_d]))
+    p = _cartera_payload()
+    p["avisos"] = v["avisos"]
+    return jsonify(p)
+
+
 @app.route("/api/cartera/upload", methods=["POST"])
 def api_cartera_upload():
     """Import movements from CSV/Excel.
@@ -2320,10 +2412,12 @@ def api_cartera_upload():
             fresh.append(r)
         if fresh:
             c.executemany("INSERT INTO movements(date,ticker,name,kind,side,quantity,price,fee,note,"
-                          "div_pais,ret_origen,ret_es) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                          "div_pais,ret_origen,ret_es,traspaso_id) "
+                          "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                           [(r["date"], r["ticker"], r.get("name", ""), r.get("kind", ""), r["side"],
                             r["quantity"], r["price"], r["fee"], r["note"],
-                            r.get("div_pais"), r.get("ret_origen"), r.get("ret_es"))
+                            r.get("div_pais"), r.get("ret_origen"), r.get("ret_es"),
+                            r.get("traspaso_id"))
                            for r in fresh])
     _seed_geo_async(_geo_unknown(r["ticker"] for r in fresh))
     p = _cartera_payload()
@@ -2474,11 +2568,12 @@ def api_cartera_export():
     """
     with _cartera_conn() as c:
         rows = c.execute("SELECT date,ticker,name,side,quantity,price,fee,note,"
-                         "div_pais,ret_origen,ret_es FROM movements ORDER BY date, id").fetchall()
+                         "div_pais,ret_origen,ret_es,traspaso_id FROM movements "
+                         "ORDER BY date, id").fetchall()
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(CARTERA_EXPORT_COLS)
-    for date, ticker, name, side, qty, price, fee, note, pais, r_or, r_es in rows:
+    for date, ticker, name, side, qty, price, fee, note, pais, r_or, r_es, tid in rows:
         # The words, not the codes: "compra"/"venta"/"dividendo" survive a human
         # opening the file in Excel and re-saving it, and `_norm_side` reads them
         # as whole words. A bare "c"/"v"/"d" is one careless edit away from
@@ -2487,7 +2582,8 @@ def api_cartera_export():
         # FÓRMULA para Excel, y el importador le quita el escape al volver.
         w.writerow([date or "", ticker or "", _csv_text(name or ""), _side_es(side),
                     _csv_num(qty), _csv_num(price), _csv_num(fee),
-                    _csv_text(note or ""), pais or "", _csv_num(r_or), _csv_num(r_es)])
+                    _csv_text(note or ""), pais or "", _csv_num(r_or), _csv_num(r_es),
+                    _csv_text(tid or "")])
     # utf-8-sig: without the BOM Excel reads a UTF-8 CSV as latin-1 and turns
     # every accented name into mojibake. The importer already opens with
     # `encoding="utf-8-sig"`, so the BOM costs the round trip nothing.
@@ -2850,7 +2946,8 @@ def api_cartera_zonas():
     for tk, side, q in rows:
         if not tk or side in ("div", "gasto"):  # ni el dividendo ni el gasto mueven títulos
             continue
-        net[tk] = net.get(tk, 0.0) + (q or 0.0) * (1 if side == "buy" else -1)
+        # La entrada de un traspaso suma títulos aunque no sea una compra.
+        net[tk] = net.get(tk, 0.0) + (q or 0.0) * _signo_titulos(side)
     open_tk = sorted(t for t, q in net.items() if q > 1e-9)
 
     out, pending = {}, []
@@ -3033,7 +3130,14 @@ def api_instruments_resolver():
 @app.route("/api/cartera/<int:mid>", methods=["DELETE"])
 def api_cartera_delete(mid):
     with _cartera_conn() as c:
-        c.execute("DELETE FROM movements WHERE id=?", (mid,))
+        # Una pata de traspaso sola no significa nada: la entrada sin salida no
+        # tiene coste que heredar. Se borran las dos.
+        row = c.execute("SELECT side, traspaso_id FROM movements WHERE id=?", (mid,)).fetchone()
+        if row and row[0] in _TRASPASO_SIDES and row[1]:
+            c.execute("DELETE FROM movements WHERE traspaso_id=? AND side IN (?, ?)",
+                      (row[1], *_TRASPASO_SIDES))
+        else:
+            c.execute("DELETE FROM movements WHERE id=?", (mid,))
     return jsonify(_cartera_payload())
 
 
@@ -3059,6 +3163,12 @@ def api_cartera_edit(mid):
         cols = ("id", "date", "ticker", "name", "kind", "side", "quantity", "price", "fee", "note",
                 "div_pais", "ret_origen", "ret_es")
         cur = dict(zip(cols, row, strict=True))
+        # Un traspaso son dos filas enlazadas cuyo coste sale del libro: editar
+        # una sola las descuadraría. Se borra (las dos) y se vuelve a apuntar.
+        if cur["side"] in _TRASPASO_SIDES or (
+                "side" in d and _norm_side(d["side"]) in _TRASPASO_SIDES):
+            return jsonify({"error": "un traspaso no se edita: se borra entero y se "
+                                     "vuelve a apuntar"}), 400
 
         upd = {}
         campo_es = {"quantity": "cantidad", "price": "precio", "fee": "comisión"}
@@ -3557,7 +3667,7 @@ def api_cartera_irpf_ejercicio():
     return _json_response({
         **e,
         "transmisiones": [h for h in del_ano if h["tipo"] == "transmision"],
-        "rendimientos": [h for h in del_ano if h["tipo"] != "transmision"],
+        "rendimientos": [h for h in del_ano if h["tipo"] in ("dividendo", "gasto")],
         "saldos": saldos,
         "anos": sorted({h["ano"] for h in hechos if h.get("ano")} | {hoy}),
         "base": BASE_CCY,
@@ -4322,7 +4432,7 @@ def _reconstruct_portfolio(benchmark: str = "SPY"):
         qc = np.zeros(len(idx))
         for k, m in enumerate(movs):
             if m["ticker"] == t:
-                qc[poss[k]] += (m["quantity"] if m["side"] == "buy" else -m["quantity"])
+                qc[poss[k]] += m["quantity"] * _signo_titulos(m["side"])
         qty = np.cumsum(qc)
         val = np.where(np.isfinite(price_eur), qty * price_eur, 0.0)
         pos_t[t]["value"] = val
@@ -4335,7 +4445,9 @@ def _reconstruct_portfolio(benchmark: str = "SPY"):
     for k, m in enumerate(movs):
         q, px, fee = m["quantity"], m["price"], (m["fee"] or 0.0)
         rate = fx_arr(tccy[m["ticker"]])[poss[k]]          # EUR at the movement date
-        cash = ((q * px + fee) if m["side"] == "buy" else -(q * px - fee)) * rate
+        # Las dos patas de un traspaso son flujos internos: la salida resta el
+        # valor del origen y la entrada suma el del destino, y se anulan.
+        cash = ((q * px + fee) if _signo_titulos(m["side"]) > 0 else -(q * px - fee)) * rate
         inv_c[poss[k]] += cash
         pos_t[m["ticker"]]["flows"][poss[k]] += cash
         if bprice_eur is not None and np.isfinite(bprice_eur[poss[k]]) and bprice_eur[poss[k]] > 0:

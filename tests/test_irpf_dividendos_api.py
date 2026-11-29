@@ -149,7 +149,7 @@ def test_la_exportacion_lleva_el_desglose_y_vuelve_a_entrar(libro):
           ret_origen=15, ret_es=0, date="2025-05-01", symbol=1)
     _post(libro, ticker="AAA", side="gasto", price=12, date="2025-12-31", symbol=1)
     csv = libro.get("/api/cartera/export").data.decode("utf-8-sig")
-    assert csv.splitlines()[0].endswith(",pais_div,ret_origen,ret_es")
+    assert ",pais_div,ret_origen,ret_es" in csv.splitlines()[0]
     rows, errores, _ = D._parse_upload("c.csv", csv.encode("utf-8-sig"))
     assert errores == []
     assert [(r["side"], r["div_pais"], r["ret_origen"], r["ret_es"]) for r in rows] == [

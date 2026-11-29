@@ -43,7 +43,7 @@ SQLite local (`cartera.db`, permisos 0600, re-aplicados en cada conexión).
 | `ticker` | TEXT | símbolo de Yahoo, en mayúsculas |
 | `name` | TEXT | nombre comercial, para fondos con símbolo opaco |
 | `kind` | TEXT | ETF / Fondo / Acción / ETC / … |
-| `side` | TEXT | **`buy` · `sell` · `div` · `gasto`** |
+| `side` | TEXT | **`buy` · `sell` · `div` · `gasto` · `traspaso_out` · `traspaso_in`** |
 | `quantity` | REAL | siempre positiva; el signo vive en `side` |
 | `price` | REAL | **en la divisa NATIVA del instrumento** |
 | `fee` | REAL | comisión; en un `div`, es la **retención total**; en un `gasto`, 0 |
@@ -51,6 +51,7 @@ SQLite local (`cartera.db`, permisos 0600, re-aplicados en cada conexión).
 | `div_pais` | TEXT | solo `div`: país de origen, ISO 3166-1 alfa-2 (`US`, `DE`…). NULL = no se sabe |
 | `ret_origen` | REAL | solo `div`: retención en el país de origen, divisa nativa. NULL = no se sabe |
 | `ret_es` | REAL | solo `div`: retención española, divisa nativa. NULL = no se sabe |
+| `traspaso_id` | TEXT | solo `traspaso_*`: enlaza la salida con la entrada del mismo traspaso. NULL en todo lo demás |
 | `created` | TEXT | |
 
 ### `instrument_meta` — decisiones sobre el INSTRUMENTO
@@ -96,6 +97,8 @@ reescribe la fila `migracion`; editar esa fila desde el ejercicio la pasa a
 | `sell` | baja | baja | `realized` **y** `realized_fifo` |
 | `div` | — | — | `income`, columna propia |
 | `gasto` | — | — | solo el ejercicio fiscal: resta del cajón de rendimientos |
+| `traspaso_out` | baja | baja (coste FIFO de los lotes que salen) | nada: no realiza |
+| `traspaso_in` | sube | sube (el coste **trasladado**, no el valor de mercado) | hereda los lotes |
 
 **Desglose del dividendo (F3).** Las tres columnas llegaron con una migración
 solo aditiva: lo apuntado antes queda en NULL, y ahí `fee` sigue siendo la
@@ -109,6 +112,29 @@ guarda con `quantity = 0` y el importe en `price`, en la divisa del valor; así
 ningún cálculo de títulos (las alertas, los pesos por país) lo lee como una
 venta. La comisión de gestión discrecional de carteras **no** es deducible y no
 se apunta como gasto.
+
+**Traspaso entre IIC (F4, LIRPF art. 94).** Dos movimientos enlazados por
+`traspaso_id`: `traspaso_out` en el fondo de origen (las participaciones que
+salen del reembolso) y `traspaso_in` en el de destino (participaciones y valor
+liquidativo que teclea la persona). Dos filas y no una porque cada fila del
+libro es de un solo ticker: la vista de cartera, las alertas, la serie de
+rendimiento y el CSV leen por ticker y ven bajar el origen y subir el destino
+sin saber nada del enlace (`parsing.signo_titulos`: la entrada suma). Solo el
+coste necesita el enlace: la entrada hereda los LOTES de la salida, con su
+fecha y su coste, repartidos en proporción a las participaciones del destino,
+y los inserta **en su posición por fecha original** (`compute()` y el FIFO
+fiscal, con el mismo orden de `parsing.ordenar_libro`, que pone la entrada
+detrás de su salida aunque un CSV la traiga antes). Lo diferido por R7 viaja
+con el lote. Se rechaza (400) si el origen o el destino es un ETF o cualquier
+`ISIN.MIC`, si no es un fondo, si es el mismo fondo, o si se traspasan más
+participaciones de las que había esa fecha. Un fondo con ISIN no español da un
+aviso (CNMV, art. 94.1 a, párrafo segundo), sin rechazar; un `0P…` sin ISIN no
+dice su país y no avisa. Un traspaso no se edita (400): se borra, y borrar una
+pata borra las dos. Una entrada sin salida enlazada no inventa coste: la
+posición sale sin valorar con `why`, y la transmisión que la gaste, sin
+resultado. El precio de la salida, si no llega, es el valor trasladado entre
+sus participaciones (misma divisa), para que los flujos de las dos patas se
+anulen en la serie de rendimiento.
 
 Un dividendo metido en el coste bajaría el precio medio (convención fiscal de
 otro país); metido en el realizado se mezclaría con plusvalías, que tributan por
@@ -182,7 +208,8 @@ diferencia de `realized_fifo`.
 | GET | `/api/cartera/aportaciones` | calendario mensual de flujos |
 | POST | `/api/cartera/plan` | objetivo propio: capital, mensual, horizonte |
 | GET | `/api/cartera/simular-venta` | «si vendo X»: FIFO exacto + impuesto estimado |
-| GET | `/api/cartera/irpf/ejercicio` | ejercicio fiscal `?ano=AAAA` (por defecto el actual; 400 si ilegible): cajones exactos (con `gastos_deducibles`), compensación, arrastre, base y cuota estimadas; `dividendos` (retenciones españolas, deducción por doble imposición por país) y, en `estimacion`, `cuota_tras_deduccion`, `retenciones_a_cuenta` y `resultado_ahorro` |
+| GET | `/api/cartera/irpf/ejercicio` | ejercicio fiscal `?ano=AAAA` (por defecto el actual; 400 si ilegible): cajones exactos (con `gastos_deducibles`), compensación, arrastre, base y cuota estimadas; `dividendos` (retenciones españolas, deducción por doble imposición por país) y, en `estimacion`, `cuota_tras_deduccion`, `retenciones_a_cuenta` y `resultado_ahorro`; `traspasos` (origen → destino, coste trasladado, antigüedad conservada) y, en cada transmisión, `retencion_estimada` |
+| POST | `/api/cartera/traspaso` | traspaso entre IIC: `{origen, qty, destino, qty_destino, precio_destino, date, precio_origen?, note?, symbol?, symbol_destino?}`; 400 con el motivo si no es traspasable; `avisos` (fondo extranjero) en la respuesta |
 | POST | `/api/cartera/irpf/saldos` | alta (`{ano_origen, cajon, importe, nota}`), cambio (`+id`) o baja (`{id, delete: true}`; 404 si el id no existe) de un saldo pendiente |
 | GET | `/api/cartera/divisa` | exposición por divisa, dos lecturas |
 | GET/POST | `/api/cartera/splits` | splits pendientes; aplicar o marcar resuelto |
@@ -521,6 +548,12 @@ distintas como para cinco fondos del mismo índice.
   dividendo; un CSV sin ellas entra exactamente igual que antes. Sinónimos
   estrechos a propósito: una columna «Retención» suelta es la total y va a
   `comision`.
+- **El enlace del traspaso va en una columna más, también AL FINAL**
+  (`traspaso_id`): las cabeceras de once y de ocho columnas siguen contando
+  como propias. Las patas se escriben `traspaso_salida` / `traspaso_entrada` y
+  solo se leen así, por código exacto y con su enlace: un extracto que dice
+  «Traspaso salida» o «Traspaso entrada» entra como venta o compra, igual que
+  antes. Una pata sin `traspaso_id` o en un ETF es un error de fila.
 
 ### 6.7 Splits
 
@@ -582,6 +615,14 @@ Reglas y fuentes en `docs/PLAN_FISCALIDAD.md` (R2–R5 y R7).
   medio y sale «sin tipo de convenio». Un dividendo sin desglose no entra ni
   en la deducción ni en las retenciones españolas, y deja `resultado_ahorro`
   en null con su motivo. Desde 2015 no hay exención de 1.500 € en dividendos.
+- **Un traspaso entre IIC no es renta (R8, art. 94).** No entra en ningún
+  cajón: el ejercicio lo lista aparte en `traspasos`, con el coste trasladado y
+  la antigüedad que conserva (la fecha del lote más antiguo).
+- **Retención informativa (R9)**: cada transmisión trae `retencion_estimada`
+  (etiquetada «estimación»). Reembolso de un fondo: el 19 % de la ganancia,
+  nunca de una pérdida (RIRPF art. 96-97; LIRPF art. 101.6). Venta de un ETF:
+  sin retención (RIRPF art. 75.3 j). Otros valores: null, no modelado. Un
+  traspaso: sin retención.
 - **Lo exacto y lo estimado, separados**: los cajones salen del libro; la base
   liquidable y la cuota van bajo `estimacion`, etiquetadas.
 - **`null` no es cero.** Un hecho sin cambio en euros, o sin fecha, deja el
@@ -662,6 +703,8 @@ Ordenados por lo que aportarían a quien tiene dinero dentro.
 | `tests/test_cartera_dividendos_edicion.py` | 22 | dividendos, corrección, zonas, divisa |
 | `tests/test_irpf_dividendos.py` | 17 | desglose del dividendo, gasto deducible, tipo medio, art. 80 |
 | `tests/test_irpf_dividendos_api.py` | 12 | migración aditiva, alta, edición, CSV y bloque del ejercicio |
+| `tests/test_irpf_traspasos.py` | 12 | traspaso entre IIC: lotes por fecha original, coste trasladado, R7 que viaja, retención |
+| `tests/test_irpf_traspasos_api.py` | 14 | alta, validación (ETF, no fondo, extranjero, de más), CSV, alertas, ejercicio |
 | `tests/test_cartera_backup.py` | 18 | copia, verificación, rotación |
 | `tests/test_geo.py` | 18 | transparencia por país |
 | `tests/test_instrument_name.py` | 16 | identidad del instrumento |

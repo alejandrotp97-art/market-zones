@@ -977,6 +977,17 @@
       ...dif.integradas.map((x) => `${esc(x.clave)}: ${eur(x.importe)} diferidos en ${esc(x.fecha_origen || "—")} vuelven al transmitir el lote del ${esc(x.lote.fecha || "—")}.`),
       ...dif.provisionales.map((x) => `${esc(x.clave)} (${esc(x.fecha)}): ${eur(x.importe)}, ${esc(x.texto)}.`),
     ].map((t) => `<p class="mut small">${t}</p>`).join("");
+    // F4: los traspasos del año no son renta; se listan con lo que conservan
+    // (coste y antigüedad). La retención de cada transmisión es una estimación.
+    const traspasos = (d.traspasos || []).map((t) => `<tr>
+      <td>${esc(t.fecha || "—")}</td><td>${esc(t.origen)} → ${esc(t.destino || "sin destino enlazado")}</td>
+      <td class="num">${t.coste_trasladado == null ? "—" : eur(t.coste_trasladado)}</td>
+      <td>${esc(t.antiguedad || "—")}</td>
+      <td class="mut small">${esc(t.why || t.retencion)}</td></tr>`).join("");
+    const retenc = (d.transmisiones || []).filter((h) => h.retencion_estimada).map((h) =>
+      `<p class="mut small">${esc(h.fecha || "—")} · ${esc(h.ticker)}: ${
+        h.retencion_estimada.importe == null ? "—" : eur(h.retencion_estimada.importe)} · ${
+        esc(h.retencion_estimada.texto)} (${esc(h.retencion_estimada.etiqueta)})</p>`).join("");
     const aplicado = arr.aplicado.map((a) =>
       fila(`Saldo ${a.ano_origen == null ? "sin año" : a.ano_origen} (${esc(CAJON_ES[a.cajon])}) contra ${esc(CAJON_ES[a.contra])}`,
            "−" + eur(a.importe))).join("");
@@ -1022,6 +1033,12 @@
         <th class="num">Importe</th><th>Lote</th><th>Estado</th></tr></thead>
         <tbody>${suspenso}</tbody></table></div>` : `<p class="mut small">Ninguna a 31-12-${d.ano}.</p>`}
       ${notasR7}
+      <div class="ex-h" style="margin-top:14px">Traspasos entre fondos · sin transmisión (art. 94)</div>
+      ${traspasos ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Fecha</th>
+        <th>Origen → destino</th><th class="num">Coste trasladado</th><th>Antigüedad conservada</th>
+        <th></th></tr></thead><tbody>${traspasos}</tbody></table></div>`
+        : `<p class="mut small">Ninguno en ${d.ano}.</p>`}
+      ${retenc ? `<div class="ex-h" style="margin-top:14px">Retención en reembolsos y ventas de ETF · estimación</div>${retenc}` : ""}
       <p class="mut small"><b>Esto no es asesoramiento fiscal.</b> Los cajones salen de este
         libro; la base y la cuota no conocen las rentas del ahorro de fuera de esta cartera ni
         el régimen foral. Supuestos: ${d.supuestos.map(esc).join(" ")}</p>`;
@@ -2107,19 +2124,23 @@
   // cantidad 0 (el servidor la fuerza), así que esas casillas se apagan.
   function sideMode() {
     const side = $("f-side").value, div = side === "div", gasto = side === "gasto";
+    const tr = side === "traspaso";
     const importe = div || gasto;
-    $("f-qty-lbl").textContent = div ? "Títulos (opcional)" : "Cantidad";
-    $("f-price-lbl").textContent = importe ? "Importe" : "Precio";
+    $("f-qty-lbl").textContent = div ? "Títulos (opcional)" : tr ? "Participaciones de origen" : "Cantidad";
+    $("f-price-lbl").textContent = importe ? "Importe" : tr ? "Valor liquidativo de origen (opcional)" : "Precio";
+    $("f-price").required = !tr;
+    $("f-dest").required = tr; $("f-dest-qty").required = tr; $("f-dest-nav").required = tr;
     $("f-fee-lbl").textContent = div ? "Retención total" : "Comisión";
     $("f-qty").required = !importe;
     $("f-qty").disabled = gasto;
-    $("f-fee").disabled = gasto;
+    $("f-fee").disabled = gasto || tr;
     $("f-qty").placeholder = div ? "déjalo vacío si sólo sabes el total" : gasto ? "—" : "10";
     $("f-fee").placeholder = div ? "o el desglose de abajo" : "0";
     $("f-price").placeholder = div ? "45.20" : gasto ? "12.00" : "450.20";
     $("f-ccy").hidden = importe ? true : $("f-ccy").hidden;
     document.querySelectorAll("#add-form .f-div").forEach((x) => (x.hidden = !div));
     document.querySelectorAll("#add-form .f-gasto").forEach((x) => (x.hidden = !gasto));
+    document.querySelectorAll("#add-form .f-tr").forEach((x) => (x.hidden = !tr));
   }
   $("f-side").addEventListener("change", sideMode);
 
@@ -2150,7 +2171,8 @@
 
   function cancelEdit() {
     EDITING = null;
-    ["f-ticker", "f-qty", "f-price", "f-fee", "f-note", "f-pais", "f-ret-origen", "f-ret-es"]
+    ["f-ticker", "f-qty", "f-price", "f-fee", "f-note", "f-pais", "f-ret-origen", "f-ret-es",
+     "f-dest", "f-dest-qty", "f-dest-nav"]
       .forEach((i) => ($(i).value = ""));
     sel = null; fPick.hidden = true; fRes.hidden = true; $("f-ccy").hidden = true;
     $("f-submit").textContent = "Añadir";
@@ -2181,6 +2203,23 @@
   // alta manual — y corrección, que es el mismo formulario con otro destino
   $("add-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    // Un traspaso va a su propia ruta: son dos movimientos enlazados, y el
+    // servidor valida que los dos sean fondos y que haya participaciones.
+    if ($("f-side").value === "traspaso" && !EDITING) {
+      const tb = { date: $("f-date").value, origen: fTk.value, qty: $("f-qty").value,
+        destino: $("f-dest").value, qty_destino: $("f-dest-qty").value,
+        precio_destino: $("f-dest-nav").value, note: $("f-note").value };
+      if ($("f-price").value !== "") tb.precio_origen = $("f-price").value;
+      if (sel && sel.symbol === fTk.value.trim()) tb.symbol = 1;
+      status("Guardando traspaso…");
+      const r = await send("/api/cartera/traspaso", { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(tb) });
+      const d = await r.json();
+      if (d.error) { status(""); alert(d.error); return; }
+      cancelEdit();
+      render(d); status((d.avisos || []).join(" "));
+      return;
+    }
     const body = { date: $("f-date").value, ticker: fTk.value, side: $("f-side").value,
       quantity: $("f-qty").value, price: $("f-price").value, fee: $("f-fee").value, note: $("f-note").value };
     // Una cantidad vacía sólo es legítima en un dividendo (el servidor la toma

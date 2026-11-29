@@ -34,6 +34,11 @@ Los tres movimientos y qué toca cada uno:
     compra      sube cantidad, sube coste
     venta       baja cantidad, baja coste, realiza resultado
     dividendo   NO toca ni cantidad ni coste — es renta cobrada, y va aparte
+    traspaso    entre IIC (LIRPF art. 94, fase F4): dos movimientos enlazados
+                por `traspaso_id`. La salida baja cantidad y coste del origen
+                SIN realizar nada; la entrada sube la cantidad del destino y
+                hereda los LOTES de la salida, con su fecha y su coste. El coste
+                del destino es el trasladado, no el valor de mercado del día.
 
 El dividendo es el que más fácil se cuela mal. Meterlo en el coste bajaría el
 precio medio (que es una convención fiscal de otro país, no la española) y
@@ -56,7 +61,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from .parsing import FAR_FUTURE
+from .parsing import FAR_FUTURE, ordenar_libro
 from .returns import currency_split
 
 BASE_CCY = "EUR"
@@ -106,11 +111,15 @@ def compute(movs, market) -> list[dict]:
     ccy, fx_on = fx_lookup(market, tickers)
 
     agg = {}
+    # Lotes en tránsito de un traspaso: la salida los deja aquí y la entrada
+    # con el mismo `traspaso_id` los recoge.
+    transito = {}
     # Los movimientos sin fecha ordenan los ÚLTIMOS, no los primeros. La cadena
     # vacía va antes que cualquier fecha real, así que un movimiento con la
     # fecha sin parsear se convertía en el más antiguo de la posición y le
-    # reseteaba el coste medio en silencio.
-    for m in sorted(movs, key=lambda r: (r["date"] or FAR_FUTURE, r["id"])):
+    # reseteaba el coste medio en silencio. `ordenar_libro` pone además la
+    # entrada de un traspaso detrás de su salida.
+    for m in ordenar_libro(movs):
         # Un gasto de custodia o administración (fase F3) no es de la posición:
         # ni títulos, ni coste, ni comisión de una operación. Vive solo en el
         # ejercicio fiscal (`cartera.irpf`). Se salta ANTES de crear la fila
@@ -123,7 +132,8 @@ def compute(movs, market) -> list[dict]:
                                "oversold": 0.0, "fx_gap": False,
                                "lots": [], "realized_fifo": 0.0,
                                "income": 0.0, "n_div": 0, "inc_gap": False,
-                               "fees": 0.0, "withheld": 0.0, "n_ops": 0})
+                               "fees": 0.0, "withheld": 0.0, "n_ops": 0,
+                               "link_gap": False})
         if m.get("name"):
             p["name"] = m["name"]
         if m.get("kind"):
@@ -162,7 +172,34 @@ def compute(movs, market) -> list[dict]:
                 # guardarlo ya dividido evita que una venta parcial tenga que
                 # repartir la comisión otra vez.
                 p["lots"].append([q, (q * px + fee) * rate / q if q > 1e-12 else 0.0,
-                                  m["date"] or ""])
+                                  m["date"] or "", m["id"]])
+        elif m["side"] == "traspaso_out":
+            sell = min(q, p["qty"]) if p["qty"] > 1e-9 else 0.0
+            p["oversold"] += q - sell
+            piezas = _take_fifo(p["lots"], sell)
+            coste = sum(x[0] * x[1] for x in piezas)
+            if sell > 1e-9:
+                p["cost_n"] -= sell * p["cost_n"] / p["qty"]
+                p["cost_e"] -= coste
+                p["qty"] -= sell
+            # Un hueco del origen (cambio, títulos de menos) viaja al destino:
+            # el coste que hereda estaría incompleto.
+            transito[m.get("traspaso_id")] = {"piezas": piezas, "coste": coste, "qty": sell,
+                                             "gap": p["fx_gap"] or q - sell > 1e-9}
+        elif m["side"] == "traspaso_in":
+            t = transito.pop(m.get("traspaso_id"), None) if m.get("traspaso_id") else None
+            p["qty"] += q
+            if t is None or t["qty"] <= 1e-12:
+                # Sin salida enlazada no hay coste que heredar, y el precio
+                # tecleado es un valor de mercado: usarlo inventaría el coste.
+                p["link_gap"] = True
+                continue
+            r = q / t["qty"]
+            for take, unit, date, lid in t["piezas"]:
+                _insert_lot(p["lots"], [take * r, unit / r, date, lid])
+            p["cost_e"] += t["coste"]
+            p["cost_n"] += t["coste"] / rate if rate else 0.0
+            p["fx_gap"] = p["fx_gap"] or t["gap"]
         else:
             # Una venta nunca puede dejar la posición en negativo: eso es un
             # error de datos (una compra que falta, una venta importada dos
@@ -193,15 +230,17 @@ def compute(movs, market) -> list[dict]:
         # Una sola puerta para toda la columna en euros, para que invested,
         # market_value y unreal estén los tres o no esté ninguno — nunca una
         # fila mezclada, que se lee como una pérdida.
+        gap = p["fx_gap"] or p["link_gap"]
         why = (None if not open_pos else
                "moneda desconocida" if not cu else
+               "traspaso sin salida enlazada" if p["link_gap"] else
                "sin tipo de cambio" if rate_now is None or p["fx_gap"] else
                "sin precio" if last_n is None else None)
         valued = open_pos and why is None
         inv_e = p["cost_e"] if valued else None
         mval_e = (qty * last_n * rate_now) if valued else None
         unreal_e = (mval_e - inv_e) if valued else None
-        realized = None if p["fx_gap"] else round(p["realized"], 2)
+        realized = None if gap else round(p["realized"], 2)
         income = None if p["inc_gap"] else round(p["income"], 2)
         out.append({
             "ticker": t, "name": p.get("name") or "", "kind": p.get("kind") or "",
@@ -221,7 +260,7 @@ def compute(movs, market) -> list[dict]:
             # parciales, así que se retiene en vez de publicarlo como si
             # estuviera completo.
             "realized": realized,
-            "realized_fifo": (None if p["fx_gap"] else round(p["realized_fifo"], 2)),
+            "realized_fifo": (None if gap else round(p["realized_fifo"], 2)),
             # Renta cobrada (dividendos y cupones), neta de retención. Nunca
             # entra en `realized` ni baja el coste: es su propia columna.
             "income": income,
@@ -255,6 +294,36 @@ def compute(movs, market) -> list[dict]:
                        if (r["market_value"] is not None and total > 1e-9) else None)
     out.sort(key=lambda r: (r["qty"] <= 1e-9, -(r["market_value"] or 0)))
     return out
+
+
+def _take_fifo(lots: list, qty: float) -> list:
+    """Saca `qty` unidades de los lotes más antiguos y las devuelve como piezas
+    `[qty, coste_unit, fecha, id]`. Muta `lots` igual que `_consume_fifo`."""
+    out, left = [], qty
+    while left > 1e-12 and lots:
+        take = min(left, lots[0][0])
+        out.append([take, lots[0][1], lots[0][2], lots[0][3] if len(lots[0]) > 3 else None])
+        lots[0][0] -= take
+        left -= take
+        if lots[0][0] <= 1e-12:
+            lots.pop(0)
+    return out
+
+
+def _insert_lot(lots: list, lote: list) -> None:
+    """Inserta un lote heredado en su posición por fecha ORIGINAL (y id).
+
+    Es lo que pide el art. 94: los títulos del destino conservan la fecha de
+    adquisición de los del origen. Ponerlo al final lo trataría como el más
+    nuevo, y la próxima venta gastaría primero un lote que no es el más antiguo.
+    """
+    k = (lote[2] or FAR_FUTURE, lote[3] if lote[3] is not None else 0)
+    i = 0
+    while i < len(lots) and (lots[i][2] or FAR_FUTURE,
+                             lots[i][3] if len(lots[i]) > 3 and lots[i][3] is not None
+                             else 0) <= k:
+        i += 1
+    lots.insert(i, lote)
 
 
 def _consume_fifo(lots: list, qty: float) -> float:

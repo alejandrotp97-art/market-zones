@@ -52,6 +52,7 @@ from __future__ import annotations
 
 from . import dividendos as _dividendos
 from .normativa import PARAMETROS, cuota_ahorro
+from .traspasos import traspasos_del_ano
 
 CAJONES = ("rendimientos", "ganancias")
 ETIQUETA_ESTIMACION = ("estimación: depende de rentas que este panel no ve "
@@ -110,7 +111,9 @@ def saldos_del_ano(hechos, ano):
                "n_gastos": 0, "sin_valor": 0} for c in CAJONES}
     retenciones = 0.0
     for h in hechos:
-        if h.get("ano") != ano:
+        # Un traspaso entre IIC (art. 94) no es renta de ningún cajón: no hay
+        # transmisión. Se lista aparte, en `traspasos`.
+        if h.get("ano") != ano or h["tipo"] == "traspaso":
             continue
         b = out[_cajon(h)]
         if h["tipo"] == "gasto":
@@ -243,6 +246,10 @@ def ejercicio(hechos, ano, saldos=(), hoy=None):
     out = _salida(ano, actual, vivos, sin_ano, sin_fecha, incompletos_previos)
     out["homogeneidad_sin_confirmar"] = sin_isin
     _con_dividendos(out, hechos, ano)
+    out["traspasos"] = traspasos_del_ano(hechos, ano)
+    if any(t["why"] for t in out["traspasos"]):
+        out["avisos"].append("Hay traspasos sin enlazar o sin coste completo: el coste "
+                             "que hereda el destino no es exacto.")
     out["diferidas"] = diferidas(hechos, ano, hoy)
     if out["diferidas"]["provisionales"]:
         out["avisos"].append("Hay pérdidas de este ejercicio con la ventana de valores "
