@@ -34,6 +34,17 @@ Los tres movimientos y qué toca cada uno:
     compra      sube cantidad, sube coste
     venta       baja cantidad, baja coste, realiza resultado
     dividendo   NO toca ni cantidad ni coste — es renta cobrada, y va aparte
+    liberadas   acciones totalmente liberadas: sube cantidad, NO sube coste;
+                los lotes se reparten conservando su fecha (fase F6)
+    derechos    venta de derechos de suscripción: realiza el importe entero,
+                sin tocar cantidad ni coste (fase F6)
+    herencia y donación recibida: como una compra, al valor declarado;
+                donación entregada: como una venta, a su valor declarado
+    traspaso    entre IIC (LIRPF art. 94, fase F4): dos movimientos enlazados
+                por `traspaso_id`. La salida baja cantidad y coste del origen
+                SIN realizar nada; la entrada sube la cantidad del destino y
+                hereda los LOTES de la salida, con su fecha y su coste. El coste
+                del destino es el trasladado, no el valor de mercado del día.
 
 El dividendo es el que más fácil se cuela mal. Meterlo en el coste bajaría el
 precio medio (que es una convención fiscal de otro país, no la española) y
@@ -56,19 +67,21 @@ from __future__ import annotations
 
 import pandas as pd
 
-from .parsing import FAR_FUTURE
+from .parsing import FAR_FUTURE, LUCRATIVAS_IN, ordenar_libro
 from .returns import currency_split
 
 BASE_CCY = "EUR"
 
 
-def compute(movs, market) -> list[dict]:
-    """Posiciones valoradas en euros: valor de mercado al cambio de HOY, coste al
-    cambio de la fecha de cada compra. `avg_cost` y `last` se quedan en la
-    divisa nativa del instrumento.
+def fx_lookup(market, tickers):
+    """`(divisa por ticker, fx_on)`: la regla del tipo de cambio de una fecha.
+
+    Vive fuera de `compute()` porque el FIFO fiscal (`cartera.irpf.lotes`)
+    valora los mismos movimientos con el mismo cambio, y dos copias de esta
+    regla acabarían dando dos euros distintos para la misma operación.
+    `fx_on(divisa, fecha)` devuelve EUR por unidad en esa fecha, o None si no
+    se puede saber. Quien llama ya ha hecho `market.warm(tickers)`.
     """
-    tickers = {m["ticker"] for m in movs}
-    market.warm(tickers)
     ccy = {t: market.currency(t) for t in tickers}
     fxser = {cu: market.fx_series(cu) for cu in set(ccy.values()) if cu}
 
@@ -91,19 +104,42 @@ def compute(movs, market) -> list[dict]:
         sub = s[s.index <= d]
         return float(sub.iloc[-1]) if len(sub) else float(s.iloc[0])
 
+    return ccy, fx_on
+
+
+def compute(movs, market) -> list[dict]:
+    """Posiciones valoradas en euros: valor de mercado al cambio de HOY, coste al
+    cambio de la fecha de cada compra. `avg_cost` y `last` se quedan en la
+    divisa nativa del instrumento.
+    """
+    tickers = {m["ticker"] for m in movs}
+    market.warm(tickers)
+    ccy, fx_on = fx_lookup(market, tickers)
+
     agg = {}
+    # Lotes en tránsito de un traspaso: la salida los deja aquí y la entrada
+    # con el mismo `traspaso_id` los recoge.
+    transito = {}
     # Los movimientos sin fecha ordenan los ÚLTIMOS, no los primeros. La cadena
     # vacía va antes que cualquier fecha real, así que un movimiento con la
     # fecha sin parsear se convertía en el más antiguo de la posición y le
-    # reseteaba el coste medio en silencio.
-    for m in sorted(movs, key=lambda r: (r["date"] or FAR_FUTURE, r["id"])):
+    # reseteaba el coste medio en silencio. `ordenar_libro` pone además la
+    # entrada de un traspaso detrás de su salida.
+    for m in ordenar_libro(movs):
+        # Un gasto de custodia o administración (fase F3) no es de la posición:
+        # ni títulos, ni coste, ni comisión de una operación. Vive solo en el
+        # ejercicio fiscal (`cartera.irpf`). Se salta ANTES de crear la fila
+        # para que un gasto apuntado en un valor sin títulos no invente una.
+        if m["side"] == "gasto":
+            continue
         t = m["ticker"]; cu = ccy[t]
         p = agg.setdefault(t, {"ticker": t, "qty": 0.0, "cost_n": 0.0, "cost_e": 0.0,
                                "realized": 0.0, "name": "", "kind": "", "ccy": cu,
                                "oversold": 0.0, "fx_gap": False,
                                "lots": [], "realized_fifo": 0.0,
                                "income": 0.0, "n_div": 0, "inc_gap": False,
-                               "fees": 0.0, "withheld": 0.0, "n_ops": 0})
+                               "fees": 0.0, "withheld": 0.0, "n_ops": 0,
+                               "link_gap": False, "lib_gap": False})
         if m.get("name"):
             p["name"] = m["name"]
         if m.get("kind"):
@@ -132,7 +168,37 @@ def compute(movs, market) -> list[dict]:
         else:
             p["fees"] += fee * rate
         p["n_ops"] += 1
-        if m["side"] == "buy":
+        # Fase F6. Una herencia o una donación recibida es una adquisición al
+        # valor del Impuesto sobre Sucesiones (LIRPF art. 36), que es el precio
+        # apuntado: para la cartera, lo mismo que una adquisición corriente.
+        # Una donación entregada sale por la rama de la transmisión, a su valor
+        # declarado: la cartera pierde ese valor como si lo retirase, y así su
+        # resultado FIFO coincide con el `resultado` del FIFO fiscal (la regla
+        # de no computar la pérdida, art. 33.5 c, es solo fiscal: `computable`).
+        side = "buy" if m["side"] in LUCRATIVAS_IN else m["side"]
+        if side == "liberadas":
+            # Acciones totalmente liberadas (art. 37.1 a): el coste total se
+            # reparte entre antiguas y nuevas. Cada lote crece en proporción y
+            # conserva su fecha, igual que en el FIFO fiscal; un lote nuevo a
+            # coste cero al final daría otro resultado en una venta parcial.
+            if p["qty"] > 1e-9:
+                f = (p["qty"] + q) / p["qty"]
+                for lot in p["lots"]:
+                    lot[0] *= f
+                    lot[1] /= f
+            else:
+                p["lib_gap"] = True        # sin acciones de las que procedan
+            p["qty"] += q
+            continue
+        if side == "venta_derechos":
+            # El importe entero es ganancia (art. 37.1 a, tras la Ley 26/2014):
+            # no reduce el coste de las acciones ni toca su cantidad.
+            if rate is not None:
+                gana = (q * px - fee) * rate
+                p["realized"] += gana
+                p["realized_fifo"] += gana
+            continue
+        if side == "buy":
             p["qty"] += q
             p["cost_n"] += q * px + fee
             if rate is not None:
@@ -142,7 +208,34 @@ def compute(movs, market) -> list[dict]:
                 # guardarlo ya dividido evita que una venta parcial tenga que
                 # repartir la comisión otra vez.
                 p["lots"].append([q, (q * px + fee) * rate / q if q > 1e-12 else 0.0,
-                                  m["date"] or ""])
+                                  m["date"] or "", m["id"]])
+        elif side == "traspaso_out":
+            sell = min(q, p["qty"]) if p["qty"] > 1e-9 else 0.0
+            p["oversold"] += q - sell
+            piezas = _take_fifo(p["lots"], sell)
+            coste = sum(x[0] * x[1] for x in piezas)
+            if sell > 1e-9:
+                p["cost_n"] -= sell * p["cost_n"] / p["qty"]
+                p["cost_e"] -= coste
+                p["qty"] -= sell
+            # Un hueco del origen (cambio, títulos de menos) viaja al destino:
+            # el coste que hereda estaría incompleto.
+            transito[m.get("traspaso_id")] = {"piezas": piezas, "coste": coste, "qty": sell,
+                                             "gap": p["fx_gap"] or q - sell > 1e-9}
+        elif side == "traspaso_in":
+            t = transito.pop(m.get("traspaso_id"), None) if m.get("traspaso_id") else None
+            p["qty"] += q
+            if t is None or t["qty"] <= 1e-12:
+                # Sin salida enlazada no hay coste que heredar, y el precio
+                # tecleado es un valor de mercado: usarlo inventaría el coste.
+                p["link_gap"] = True
+                continue
+            r = q / t["qty"]
+            for take, unit, date, lid in t["piezas"]:
+                _insert_lot(p["lots"], [take * r, unit / r, date, lid])
+            p["cost_e"] += t["coste"]
+            p["cost_n"] += t["coste"] / rate if rate else 0.0
+            p["fx_gap"] = p["fx_gap"] or t["gap"]
         else:
             # Una venta nunca puede dejar la posición en negativo: eso es un
             # error de datos (una compra que falta, una venta importada dos
@@ -173,15 +266,18 @@ def compute(movs, market) -> list[dict]:
         # Una sola puerta para toda la columna en euros, para que invested,
         # market_value y unreal estén los tres o no esté ninguno — nunca una
         # fila mezclada, que se lee como una pérdida.
+        gap = p["fx_gap"] or p["link_gap"] or p["lib_gap"]
         why = (None if not open_pos else
                "moneda desconocida" if not cu else
+               "traspaso sin salida enlazada" if p["link_gap"] else
+               "acciones liberadas sin acciones antiguas en el libro" if p["lib_gap"] else
                "sin tipo de cambio" if rate_now is None or p["fx_gap"] else
                "sin precio" if last_n is None else None)
         valued = open_pos and why is None
         inv_e = p["cost_e"] if valued else None
         mval_e = (qty * last_n * rate_now) if valued else None
         unreal_e = (mval_e - inv_e) if valued else None
-        realized = None if p["fx_gap"] else round(p["realized"], 2)
+        realized = None if gap else round(p["realized"], 2)
         income = None if p["inc_gap"] else round(p["income"], 2)
         out.append({
             "ticker": t, "name": p.get("name") or "", "kind": p.get("kind") or "",
@@ -201,7 +297,7 @@ def compute(movs, market) -> list[dict]:
             # parciales, así que se retiene en vez de publicarlo como si
             # estuviera completo.
             "realized": realized,
-            "realized_fifo": (None if p["fx_gap"] else round(p["realized_fifo"], 2)),
+            "realized_fifo": (None if gap else round(p["realized_fifo"], 2)),
             # Renta cobrada (dividendos y cupones), neta de retención. Nunca
             # entra en `realized` ni baja el coste: es su propia columna.
             "income": income,
@@ -235,6 +331,36 @@ def compute(movs, market) -> list[dict]:
                        if (r["market_value"] is not None and total > 1e-9) else None)
     out.sort(key=lambda r: (r["qty"] <= 1e-9, -(r["market_value"] or 0)))
     return out
+
+
+def _take_fifo(lots: list, qty: float) -> list:
+    """Saca `qty` unidades de los lotes más antiguos y las devuelve como piezas
+    `[qty, coste_unit, fecha, id]`. Muta `lots` igual que `_consume_fifo`."""
+    out, left = [], qty
+    while left > 1e-12 and lots:
+        take = min(left, lots[0][0])
+        out.append([take, lots[0][1], lots[0][2], lots[0][3] if len(lots[0]) > 3 else None])
+        lots[0][0] -= take
+        left -= take
+        if lots[0][0] <= 1e-12:
+            lots.pop(0)
+    return out
+
+
+def _insert_lot(lots: list, lote: list) -> None:
+    """Inserta un lote heredado en su posición por fecha ORIGINAL (y id).
+
+    Es lo que pide el art. 94: los títulos del destino conservan la fecha de
+    adquisición de los del origen. Ponerlo al final lo trataría como el más
+    nuevo, y la próxima venta gastaría primero un lote que no es el más antiguo.
+    """
+    k = (lote[2] or FAR_FUTURE, lote[3] if lote[3] is not None else 0)
+    i = 0
+    while i < len(lots) and (lots[i][2] or FAR_FUTURE,
+                             lots[i][3] if len(lots[i]) > 3 and lots[i][3] is not None
+                             else 0) <= k:
+        i += 1
+    lots.insert(i, lote)
 
 
 def _consume_fifo(lots: list, qty: float) -> float:

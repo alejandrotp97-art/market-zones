@@ -10,8 +10,6 @@ import json
 import os
 import sys
 
-import pytest
-
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from macro import build as B
@@ -71,7 +69,7 @@ def test_la_foto_lleva_la_probabilidad_de_recesion_y_no_trata_usrec_como_indicad
     hist, usrec = _hist()
     cli = [(f"{m}-01", h["level"]) for m, h in ((h["month"], h) for h in hist)]
     data = {"CLI:USA": cli, "SAHMREALTIME": [(d, h["sahm"]) for (d, _), h in zip(cli, hist, strict=True)],
-            "USREC": usrec + [("2026-01-01", 0.0)]}
+            "USREC": [*usrec, ("2026-01-01", 0.0)]}
     snap = B.snapshot(data, [], [], today="2025-12-31", now=0.0)
     assert 0 <= snap["recession"]["prob"] <= 1
     assert snap["as_of"] == "2025-12-01"          # USREC no mueve la fecha de la foto

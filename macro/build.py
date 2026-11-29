@@ -31,7 +31,7 @@ from . import sources as S
 SNAPSHOT_PATH = os.path.join(S.DEFAULT_DIR, "ciclo.json")
 HEADLINES_SHOWN = 8
 # USREC no es un indicador: es la etiqueta con la que se entrena la probabilidad de recesión.
-FRED_FETCH = P.FRED_IDS + ["USREC"]
+FRED_FETCH = [*P.FRED_IDS, "USREC"]
 
 SUBSTITUTES = [
     {"wanted": "The Conference Board — LEI", "used": "CLI de la OCDE (EE. UU. y G20)",

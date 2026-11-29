@@ -40,9 +40,15 @@
 .add-grid label{display:flex;flex-direction:column;gap:5px;font-size:11.5px;color:var(--muted);}
 .add-grid input,.add-grid select{width:100%;}
 .add-grid .wide{grid-column:span 2;}
+/* `label{display:flex}` gana al atributo `hidden` del navegador: sin esto, las
+   casillas del desglose del dividendo se verían también en una compra. */
+.add-grid [hidden]{display:none!important;}
 .add-grid .primary{grid-column:span 1;align-self:end;background:var(--accent);color:#fff;border-color:var(--accent);font-weight:600;padding:8px 12px;}
 .add-grid .primary:hover{filter:brightness(1.08);}
-@media(max-width:620px){.add-grid{grid-template-columns:1fr 1fr;}.add-grid .wide{grid-column:span 2;}}
+@media(max-width:620px){.add-grid{grid-template-columns:1fr 1fr;}.add-grid .wide{grid-column:span 2;}
+/* `label{display:flex}` gana al atributo `hidden` del navegador: sin esto, las
+   casillas del desglose del dividendo se verían también en una compra. */
+.add-grid [hidden]{display:none!important;}}
 
 /* importar */
 .drop{border:1.5px dashed var(--border);border-radius:10px;padding:22px 18px;text-align:center;transition:.15s;background:var(--panel2);}
@@ -572,3 +578,13 @@ table.fi-lots td,table.fi-lots th{padding:4px 8px;}
 .dv-lbl{display:flex;gap:3px;font-family:var(--mono);font-size:9px;color:var(--muted);}
 .dv-lbl span{flex:1;text-align:center;min-width:0;overflow:hidden;}
 .dv-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px;}
+
+/* F7: la casilla «dentro de la Cuenta Financia Europa» del alta. Una casilla
+   a lo ancho del campo no se lee como opción; en línea con su texto, sí. */
+#add-form label.f-chk{flex-direction:row;align-items:center;gap:7px;}
+#add-form label.f-chk input{width:auto;}
+
+/* F8: cada importe del simulador dice si sale del libro o es una estimación */
+.fi-tag{display:inline-block;font-size:9.5px;letter-spacing:.04em;text-transform:uppercase;
+  padding:1px 5px;border-radius:4px;border:1px solid var(--border);color:var(--muted);}
+.fi-tag-est{border-style:dashed;}

@@ -152,3 +152,11 @@ def test_sin_fechas_no_se_inventa_riesgo():
     assert repurchase_risk("2026-03-01", []) == []
     assert repurchase_risk(None, ["2026-02-01"]) == []
     assert repurchase_risk("no-es-fecha", ["2026-02-01"]) == []
+
+
+def test_la_ventana_del_aviso_es_la_del_motor_fiscal_por_meses_y_no_por_dias():
+    """Una sola regla (F2): la ventana es de dos meses de fecha a fecha. El
+    31-12 queda a 60 días del 1-3 y antes contaba; en meses, la ventana del
+    1-3 empieza el 1-1 y ese día ya está fuera."""
+    assert repurchase_risk("2026-03-01", ["2025-12-31"]) == []
+    assert [x["date"] for x in repurchase_risk("2026-03-01", ["2026-01-01"])] == ["2026-01-01"]

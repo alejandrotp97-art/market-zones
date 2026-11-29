@@ -43,11 +43,15 @@ SQLite local (`cartera.db`, permisos 0600, re-aplicados en cada conexión).
 | `ticker` | TEXT | símbolo de Yahoo, en mayúsculas |
 | `name` | TEXT | nombre comercial, para fondos con símbolo opaco |
 | `kind` | TEXT | ETF / Fondo / Acción / ETC / … |
-| `side` | TEXT | **`buy` · `sell` · `div`** |
+| `side` | TEXT | **`buy` · `sell` · `div` · `gasto` · `traspaso_out` · `traspaso_in`** |
 | `quantity` | REAL | siempre positiva; el signo vive en `side` |
 | `price` | REAL | **en la divisa NATIVA del instrumento** |
-| `fee` | REAL | comisión; en un `div`, es la **retención** |
+| `fee` | REAL | comisión; en un `div`, es la **retención total**; en un `gasto`, 0 |
 | `note` | TEXT | |
+| `div_pais` | TEXT | solo `div`: país de origen, ISO 3166-1 alfa-2 (`US`, `DE`…). NULL = no se sabe |
+| `ret_origen` | REAL | solo `div`: retención en el país de origen, divisa nativa. NULL = no se sabe |
+| `ret_es` | REAL | solo `div`: retención española, divisa nativa. NULL = no se sabe |
+| `traspaso_id` | TEXT | solo `traspaso_*`: enlaza la salida con la entrada del mismo traspaso. NULL en todo lo demás |
 | `created` | TEXT | |
 
 ### `instrument_meta` — decisiones sobre el INSTRUMENTO
@@ -63,6 +67,28 @@ instrumento, no de la operación. Si vivieran en el movimiento, dos compras del
 mismo fondo podrían declarar comisiones distintas y la cartera no sabría cuál
 creer. Sobreviven a vender la posición entera.
 
+### `irpf_saldos_pendientes` — saldos negativos de ejercicios anteriores
+
+| Columna | Notas |
+|---|---|
+| `id` | PK |
+| `ano_origen` | ejercicio en que se generó el saldo. **NULL = «sin año»**: no se sabe, y el ejercicio lo avisa |
+| `cajon` | `ganancias` (ganancias y pérdidas por transmisión) · `rendimientos` (capital mobiliario) |
+| `importe` | cuantía del saldo negativo, **en positivo** |
+| `origen` | `manual` · `migracion` (el reflejo del campo «minusvalías pendientes» del plan) |
+| `nota`, `created` | |
+
+Sustituye a `portfolio_goal.pending_losses`, un número único sin año, sin
+cajón y sin caducidad. **Migración** (en `_cartera_conn`, una sola vez, marcada
+en `data_migrations`): si ese número es distinto de cero, se saca copia de
+seguridad y pasa a una fila «sin año» del cajón de ganancias. Si la copia
+falla, no se escribe, se avisa por stderr y no se reintenta hasta reiniciar el
+panel. Todo va en una transacción `BEGIN IMMEDIATE` con la marca comprobada
+dentro, para que dos conexiones a la vez no migren dos veces. La columna vieja
+no se borra. El campo del plan sigue funcionando: un cambio real de su valor
+reescribe la fila `migracion`; editar esa fila desde el ejercicio la pasa a
+`manual` y la desliga del plan.
+
 ### Los tres movimientos, y qué toca cada uno
 
 | | Cantidad | Coste | Dónde cae |
@@ -70,6 +96,49 @@ creer. Sobreviven a vender la posición entera.
 | `buy` | sube | sube | `invested` |
 | `sell` | baja | baja | `realized` **y** `realized_fifo` |
 | `div` | — | — | `income`, columna propia |
+| `gasto` | — | — | solo el ejercicio fiscal: resta del cajón de rendimientos |
+| `traspaso_out` | baja | baja (coste FIFO de los lotes que salen) | nada: no realiza |
+| `traspaso_in` | sube | sube (el coste **trasladado**, no el valor de mercado) | hereda los lotes |
+| `herencia_in`, `donacion_in` | sube | sube (valor del ISD apuntado, más gastos) | como `buy` |
+| `donacion` | baja | baja | como `sell`, a su valor declarado; lo no computable es solo fiscal |
+| `liberadas` | sube | **no** sube: los lotes se reparten y conservan su fecha | — |
+| `venta_derechos` | — | — | `realized` y `realized_fifo` por el importe entero |
+
+**Desglose del dividendo (F3).** Las tres columnas llegaron con una migración
+solo aditiva: lo apuntado antes queda en NULL, y ahí `fee` sigue siendo la
+retención total sin desglosar; el ejercicio no la reparte (`why_desglose`).
+Con desglose, `fee` es la suma de las dos: el alta y la edición la calculan si
+no llega, y rechazan las tres si no cuadran. Un dividendo con país `ES` y sin
+desglose es todo retención española.
+
+**El gasto deducible** (art. 26.1 a): administración y depósito de valores. Se
+guarda con `quantity = 0` y el importe en `price`, en la divisa del valor; así
+ningún cálculo de títulos (las alertas, los pesos por país) lo lee como una
+venta. La comisión de gestión discrecional de carteras **no** es deducible y no
+se apunta como gasto.
+
+**Traspaso entre IIC (F4, LIRPF art. 94).** Dos movimientos enlazados por
+`traspaso_id`: `traspaso_out` en el fondo de origen (las participaciones que
+salen del reembolso) y `traspaso_in` en el de destino (participaciones y valor
+liquidativo que teclea la persona). Dos filas y no una porque cada fila del
+libro es de un solo ticker: la vista de cartera, las alertas, la serie de
+rendimiento y el CSV leen por ticker y ven bajar el origen y subir el destino
+sin saber nada del enlace (`parsing.signo_titulos`: la entrada suma). Solo el
+coste necesita el enlace: la entrada hereda los LOTES de la salida, con su
+fecha y su coste, repartidos en proporción a las participaciones del destino,
+y los inserta **en su posición por fecha original** (`compute()` y el FIFO
+fiscal, con el mismo orden de `parsing.ordenar_libro`, que pone la entrada
+detrás de su salida aunque un CSV la traiga antes). Lo diferido por R7 viaja
+con el lote. Se rechaza (400) si el origen o el destino es un ETF o cualquier
+`ISIN.MIC`, si no es un fondo, si es el mismo fondo, o si se traspasan más
+participaciones de las que había esa fecha. Un fondo con ISIN no español da un
+aviso (CNMV, art. 94.1 a, párrafo segundo), sin rechazar; un `0P…` sin ISIN no
+dice su país y no avisa. Un traspaso no se edita (400): se borra, y borrar una
+pata borra las dos. Una entrada sin salida enlazada no inventa coste: la
+posición sale sin valorar con `why`, y la transmisión que la gaste, sin
+resultado. El precio de la salida, si no llega, es el valor trasladado entre
+sus participaciones (misma divisa), para que los flujos de las dos patas se
+anulen en la serie de rendimiento.
 
 Un dividendo metido en el coste bajaría el precio medio (convención fiscal de
 otro país); metido en el realizado se mezclaría con plusvalías, que tributan por
@@ -87,7 +156,12 @@ cartera/parsing.py    261 líneas · texto -> dato
 cartera/positions.py  247 líneas · movimientos -> posiciones valoradas
 cartera/returns.py               · rentabilidad, riesgo, diversificación, rebalanceo
 cartera/plan.py                  · aportaciones, objetivo propio y reglas de atención
-cartera/fiscal.py                · simulador de venta: FIFO, tramos, compensación
+cartera/fiscal.py                · piezas puras de la venta por lotes (el panel ya no la usa)
+cartera/irpf/simulador.py        · «si vendo X» sobre el ejercicio completo y escenarios por fecha (F8)
+cartera/irpf/normativa.py        · escalas del ahorro por ejercicio y parámetros, con su fuente del BOE
+cartera/irpf/lotes.py            · el FIFO FISCAL: colas por ISIN -> hechos fiscales
+cartera/irpf/ejercicio.py        · ejercicio: dos cajones, compensación del 25 %, arrastre a 4 años
+cartera/irpf/dividendos.py       · retención española aparte y deducción por doble imposición (art. 80), con la tabla de convenios
 cartera/exposure.py              · divisa por cotización y por transparencia
 cartera/splits.py                · detección y ajuste de splits
 dashboard.py                     · Flask: rutas, cachés, límite de tasa, CSRF, SQLite, adaptadores Yahoo
@@ -103,6 +177,13 @@ templates/cartera.html 264 líneas
 con seis métodos (`warm`, `currency`, `base_factor`, `fx_series`, `fx_now`,
 `last_price`). Por eso la regla de que un coste medio usa el cambio del día de
 la compra se puede comprobar sin tocar Yahoo.
+
+**Dos FIFO, uno fiscal.** `compute()` agrupa los lotes por TICKER, que es como
+se lee una cartera. `cartera/irpf/lotes.py` los agrupa por **ISIN** (art. 37.2
+LIRPF: valores homogéneos), y es el único FIFO del que sale lo fiscal. Los dos
+usan el mismo cambio por fecha (`positions.fx_lookup`), y un test de identidad
+fija que, con un ticker por ISIN, el resultado de cada año coincide con la
+diferencia de `realized_fifo`.
 
 ---
 
@@ -131,7 +212,10 @@ la compra se puede comprobar sin tocar Yahoo.
 | GET | `/api/cartera/estado` | bloque ejecutivo, cobertura y avisos |
 | GET | `/api/cartera/aportaciones` | calendario mensual de flujos |
 | POST | `/api/cartera/plan` | objetivo propio: capital, mensual, horizonte |
-| GET | `/api/cartera/simular-venta` | «si vendo X»: FIFO exacto + impuesto estimado |
+| GET | `/api/cartera/simular-venta` | «si vendo X» sobre el ejercicio completo; `date`/`date2` comparan dos fechas |
+| GET | `/api/cartera/irpf/ejercicio` | ejercicio fiscal `?ano=AAAA` (por defecto el actual; 400 si ilegible): cajones exactos (con `gastos_deducibles`), compensación, arrastre, base y cuota estimadas; `dividendos` (retenciones españolas, deducción por doble imposición por país) y, en `estimacion`, `cuota_tras_deduccion`, `retenciones_a_cuenta` y `resultado_ahorro`; `traspasos` (origen → destino, coste trasladado, antigüedad conservada) y, en cada transmisión, `retencion_estimada` |
+| POST | `/api/cartera/traspaso` | traspaso entre IIC: `{origen, qty, destino, qty_destino, precio_destino, date, precio_origen?, note?, symbol?, symbol_destino?}`; 400 con el motivo si no es traspasable; `avisos` (fondo extranjero) en la respuesta |
+| POST | `/api/cartera/irpf/saldos` | alta (`{ano_origen, cajon, importe, nota}`), cambio (`+id`) o baja (`{id, delete: true}`; 404 si el id no existe) de un saldo pendiente |
 | GET | `/api/cartera/divisa` | exposición por divisa, dos lecturas |
 | GET/POST | `/api/cartera/splits` | splits pendientes; aplicar o marcar resuelto |
 | GET | `/api/cartera/periodos` | ganancia y % de cada posición en 1D / 1S / 1M / YTD / 1A / Todo |
@@ -270,7 +354,10 @@ Código: `static/orden.js` y `static/orden.css`.
 6. **Posiciones** — 12 columnas: activo, **zona**, **peso**, cantidad, coste
    medio, invertido, último, valor, P&L no realizado, %, **dividendos**, P&L
    realizado.
-7. **Si vendo… · Qué te cuesta** — simulación de venta; comisiones pagadas,
+7. **Si vendo… · Ejercicio fiscal · Qué te cuesta** — simulación de venta; el
+   ejercicio del año elegido (cajones, compensación, saldos pendientes con su
+   caducidad, pérdidas en suspenso por lote y cuota estimada, estatal y
+   autonómica); comisiones pagadas,
    retenciones, gastos corrientes y su arrastre a 10 y 20 años.
 8. **El activo y la divisa** — reparto exacto (se oculta si todo está en euros).
 9. **Diversificación real** — «contando líneas» → «apuestas reales», matriz.
@@ -460,6 +547,18 @@ distintas como para cinco fondos del mismo índice.
   no cotizado; `<ISIN>.<MIC>` es una línea de bolsa, así que no puede ser un
   fondo no cotizado.
 - **Reimportar el mismo fichero no duplica**: se detectan repetidos y se dicen.
+- **El desglose del dividendo va en tres columnas AL FINAL** (`pais_div`,
+  `ret_origen`, `ret_es`): un export de antes, de ocho columnas, se sigue
+  reconociendo como propio. Al importar solo cuentan en las filas de
+  dividendo; un CSV sin ellas entra exactamente igual que antes. Sinónimos
+  estrechos a propósito: una columna «Retención» suelta es la total y va a
+  `comision`.
+- **El enlace del traspaso va en una columna más, también AL FINAL**
+  (`traspaso_id`): las cabeceras de once y de ocho columnas siguen contando
+  como propias. Las patas se escriben `traspaso_salida` / `traspaso_entrada` y
+  solo se leen así, por código exacto y con su enlace: un extracto que dice
+  «Traspaso salida» o «Traspaso entrada» entra como venta o compra, igual que
+  antes. Una pata sin `traspaso_id` o en un ETF es un error de fila.
 
 ### 6.7 Splits
 
@@ -474,6 +573,199 @@ distintas como para cinco fondos del mismo índice.
   falla no se toca una sola fila.
 - **Se saca copia de seguridad antes de reescribir.** Es la única operación del
   panel que modifica movimientos ya apuntados.
+
+### 6.7 bis Ejercicio fiscal (IRPF, base del ahorro)
+
+Reglas y fuentes en `docs/PLAN_FISCALIDAD.md` (R2–R5 y R7).
+
+- **Lotes por ISIN, no por ticker.** El mismo ISIN en dos bolsas es una sola
+  cola: una transmisión en la segunda gasta primero el lote más antiguo, aunque
+  esté en la primera. Un símbolo sin ISIN conserva su cola y sale marcado
+  «homogeneidad sin confirmar».
+- **Dos cajones** (rendimientos; ganancias y pérdidas) y **compensación
+  cruzada** hasta el 25 % del saldo positivo del otro cajón. El cupo es
+  conjunto para el año y para el arrastre.
+- **Arrastre a cuatro años** por año de origen y cajón, del más antiguo al más
+  nuevo; el quinto año caduca y el ejercicio dice qué caduca este año. Un saldo
+  apuntado a mano para un año y cajón sustituye al calculado del libro.
+- **Pérdida diferida por valores homogéneos (R7, art. 33.5 f y g).** Una
+  pérdida no se computa si se adquieren valores del mismo ISIN dentro de los
+  dos meses anteriores o posteriores (un año en fondos no cotizados `0P…`).
+  Cuenta lo adquirido antes que sigue en la cartera tras la transmisión y lo
+  adquirido después. Meses de fecha a fecha, con los extremos dentro (el 31-03
+  menos dos meses es el 31-01). Se difiere solo la parte de los títulos
+  adquiridos de nuevo (40 de 100 → 40/100 de la pérdida, criterio de la AEAT,
+  marcado en `supuestos`); una adquisición difiere una sola pérdida. Lo
+  diferido se ata al lote y se integra cuando el FIFO lo gasta, en proporción a
+  lo que sale. Cada transmisión trae `resultado` (sin tocar), `computable` (lo
+  que integra su año), `perdida_diferida` y `perdida_integrada`; el ejercicio
+  trae `diferidas` con `generadas`, `integradas`, `en_suspenso` (por lote, «en
+  suspenso hasta el D» mientras la ventana sigue abierta) y `provisionales`
+  («computable salvo adquisición de valores homogéneos hasta el D»). Las
+  ganancias nunca se difieren. El aviso de «si vendo X» usa la misma ventana
+  (`irpf.lotes.ventana`).
+- **El dividendo integra la base por su BRUTO.** La retención es un pago a
+  cuenta, no un gasto. El cajón de rendimientos es el bruto **menos los gastos
+  de administración y depósito** (`side = gasto`) de ese mismo año.
+- **Dos retenciones que no se suman (R11, art. 80).** La española es pago a
+  cuenta (`retenciones_a_cuenta`). La de origen da derecho a la deducción por
+  doble imposición, por país: la menor entre lo pagado fuera (limitado al tipo
+  del convenio × bruto) y el tipo medio efectivo del ahorro × bruto. El tipo
+  medio es cuota ÷ base × 100 **con dos decimales** (art. 80.2), y la deducción
+  total nunca deja la cuota en negativo. Lo retenido por encima del convenio
+  sale como «recuperable en origen, no deducible aquí». La tabla de convenios
+  (`irpf/dividendos.py`, `CONVENIOS`) lleva el artículo y el BOE de cada tipo;
+  una entrada sin leer en el BOE va `verificado: False` y la pantalla la marca
+  «pendiente de verificar». Un país sin entrada se limita solo por el tipo
+  medio y sale «sin tipo de convenio». Un dividendo sin desglose no entra ni
+  en la deducción ni en las retenciones españolas, y deja `resultado_ahorro`
+  en null con su motivo. Desde 2015 no hay exención de 1.500 € en dividendos.
+- **Un traspaso entre IIC no es renta (R8, art. 94).** No entra en ningún
+  cajón: el ejercicio lo lista aparte en `traspasos`, con el coste trasladado y
+  la antigüedad que conserva (la fecha del lote más antiguo).
+- **Retención informativa (R9)**: cada transmisión trae `retencion_estimada`
+  (etiquetada «estimación»). Reembolso de un fondo: el 19 % de la ganancia,
+  nunca de una pérdida (RIRPF art. 96-97; LIRPF art. 101.6). Venta de un ETF:
+  sin retención (RIRPF art. 75.3 j). Otros valores: null, no modelado. Un
+  traspaso: sin retención.
+- **Cripto como permuta (R12, art. 37.1 h; F5, `cartera/irpf/cripto.py`).**
+  El libro guardado NO cambia: OKX sigue apuntando el par (`BTC-USDC`) como un
+  movimiento, y es el motor fiscal el que lo lee al vuelo. Adquirir `BASE-QUOTE`
+  con QUOTE cripto es transmitir `cantidad × precio` de QUOTE y adquirir la
+  BASE; transmitirla es lo contrario. Una cola FIFO por criptomoneda, no por
+  par: `BTC-USDC` y `BTC-EUR` comparten la de BTC (`homogeneidad:
+  criptomoneda`). EUR y USD son fiat: sin cola, el par es una adquisición o
+  transmisión corriente. Las estables (USDC, USDT…) son criptomonedas con su
+  cola, valoradas al EUR/USD del día (supuesto: paridad 1:1). Otra cripto como
+  moneda de pago (`ETH-BTC`) no tiene valor en euros: null con su motivo.
+  - **Comisión**: gasto de la transmisión (art. 35). `okx.py` guarda solo su
+    equivalente en la moneda de pago, sin decir de qué moneda salió, así que
+    la cantidad de la cola no se reduce (laguna conocida, la misma que la vista
+    de cartera).
+  - **R7 no se aplica a cripto**: no hay doctrina verificada sobre el art. 33.5
+    en criptomonedas (plan §6.3); va en `supuestos`.
+  - **Recompensa** (`side = recompensa`, staking o airdrop; manual o CSV con
+    el código exacto `recompensa`): suma unidades y su coste es el valor de
+    mercado del día. Solo en cripto (otro tipo → 400). En el ejercicio NO suma
+    a ningún cajón: `cripto.recompensas` la enseña con «clasificación sin
+    confirmar (art. 25.2 o 25.4; consulta DGT V1766-22 no verificada)» y la base
+    del ahorro con cada lectura (`si_art_25_2`, `si_art_25_4`). En la vista de
+    cartera entra como una adquisición sin comisión (`_vista_cartera`).
+  - **Saldos a 31-12 por custodio** (`cripto.saldos`): «OKX» si el
+    `source_id` empieza por `okx:`, si no «sin custodio»; cantidad, valor al
+    último cierre de `MONEDA-EUR` en o antes del 31-12 y media del 4.º
+    trimestre. Sin precio o con el año sin terminar: null con su motivo. Es la
+    entrada de F6 (720/721).
+- **Donación, herencia, derechos y liberadas (R13–R15; F6,
+  `cartera/irpf/lucrativas.py`).** Códigos exactos, en la API y en el CSV
+  (texto del CSV entre paréntesis): `donacion` (`donacion_entregada`),
+  `donacion_in` (`donacion_recibida`), `herencia_in` (`herencia`), `liberadas`
+  (`acciones_liberadas`) y `venta_derechos`. «Derechos» o «Acciones liberadas»
+  sueltas en un extracto siguen leyéndose por el signo; una celda que diga
+  exactamente «Donación» sí pasa a ser una donación entregada.
+  - **Donación entregada**: transmisión a su valor declarado (art. 34 y 36).
+    `resultado` es el de la operación (cuadra con `compute()`); `computable`
+    suma solo la parte positiva de cada lote, porque la pérdida de un lote no
+    se computa (art. 33.5 c; STS 616/2024, lote a lote). Sin retención.
+  - **Herencia / donación recibida**: adquisición al valor del ISD (precio
+    apuntado, que la ley limita al de mercado) con la fecha del acto; la
+    comisión se suma como gasto o tributo inherente. Hecho
+    `adquisicion_lucrativa`, sin cajón. Pacto sucesorio a menos de cinco años
+    (art. 36, párrafo 2.º): solo aviso, no se aplica.
+  - **Derechos de suscripción**: ganancia por el importe entero menos su
+    comisión (art. 37.1 a, tras la Ley 26/2014), sin tocar el coste de las
+    acciones; retención estimada del 19 % (art. 101.6).
+  - **Liberadas totalmente**: precio y comisión forzados a 0; el coste total
+    se reparte entre antiguas y nuevas, y cada lote crece en proporción con
+    su fecha, en el FIFO fiscal y en `compute()`. Sin acciones antiguas, el
+    lote queda sin coste (null). Las parcialmente liberadas quedan fuera.
+  - **DT 9ª**: solo detección. Un lote de antes del 31-12-1994 que se
+    transmite en el año da `abatimiento` y el aviso «lote anterior a 1995:
+    puede aplicarse la DT 9ª (coeficientes de abatimiento), no calculada».
+- **Modelos 720 y 721 (R16; F6, `cartera/irpf/informativas.py`,
+  `informativas` en el ejercicio).** Cuatro bloques: cuentas (42 bis) e
+  inmuebles (54 bis), que el libro no guarda y salen «indeterminado»; valores,
+  IIC y seguros (42 ter); monedas virtuales (42 quater, modelo 721).
+  - El umbral de 50.000 € es **conjunto por bloque**, sumando todas las
+    entidades extranjeras, no uno por entidad (es lo que dice el RGAT).
+  - Valoración: IIC (fondos y ETF) al valor a 31-12 (42 ter.2); acciones y
+    deuda negociadas a la media de los cierres del 4.º trimestre por el saldo
+    a 31-12 (42 ter.6 → Ley 19/1991, arts. 13 y 15); cripto a 31-12, con
+    `cripto.saldos_fin_de_ano`.
+  - Dónde está cada valor: tabla `irpf_entidades(clave, entidad, pais)`, con
+    clave = ticker o `custodio:OKX`; solo cuenta un país distinto de ES. Sin
+    entidad o sin precio: «indeterminado» con su `why`.
+  - Años siguientes: tabla `irpf_720_declarado(ano, modelo, bloque, valor)`.
+    Con declaración anterior, obliga si el valor sube más de 20.000 € o si se
+    extingue la titularidad de algún valor del bloque a 31-12.
+  - Salida: «obligación de presentar: sí / no / indeterminado», su motivo y el
+    plazo «del 1 de enero al 31 de marzo de <año+1>». **Sin sanciones**
+    (C-788/19, Ley 5/2022). Rutas: `POST /api/cartera/irpf/entidades` y
+    `POST /api/cartera/irpf/declarado` (alta, cambio y `delete`).
+- **Cuenta Financia Europa (R17; F7, `cartera/irpf/cuenta_fe.py`,
+  `cuenta_fe` en el ejercicio).** Art. 95 ter LIRPF (RDL 29/2026,
+  BOE-A-2026-20823), convalidado (BOE-A-2026-23755, 13-11-2026).
+  - Dónde vive: los valores de dentro son movimientos corrientes con
+    `cuenta = 'CAIFE'` (solo compra, venta y dividendo; un traspaso no,
+    95 ter.6). Las aportaciones y disposiciones son dinero y van en su tabla,
+    `irpf_cuenta_fe(fecha, tipo, importe, valor_liquidativo, nota)`: así
+    `compute()`, las alertas y la rentabilidad no aprenden lados sin títulos.
+  - FIFO: lo de dentro lleva cola propia, `CAIFE:<ISIN>` (95 ter.5). Sus
+    transmisiones son hechos `transmision_cuenta`: se ve el resultado, pero
+    **no integran** ningún cajón (95 ter.3). El dividendo de dentro va a
+    rendimientos de su año como cualquier otro (95 ter.7).
+  - Disposición: total, `valor liquidativo − aportaciones pendientes`;
+    parcial, `importe × (VL − pendientes) / VL`, y se recupera
+    `importe × pendientes / VL`. El VL lo apunta la persona (lo certifica la
+    entidad). La pérdida de una parcial espera y minora las ganancias
+    siguientes; la total la integra (95 ter.3 c).
+  - Exención (95 ter.4): de la ganancia, la parte proporcional a lo recuperado
+    de aportaciones con **más** de cinco años (las más antiguas primero): 100 %
+    hasta 10.000 € de por vida y 20 % del resto. Lo que queda es un hecho
+    `disposicion_cuenta` del cajón de ganancias del año.
+  - Límite: una aportación que deje más de 150.000 € pendientes es un 400 y no
+    se guarda; el borrado también se comprueba. Ruta:
+    `POST /api/cartera/irpf/cuenta-fe` (`delete` con `id`).
+  - Identidad con `compute()` (L4): se mantiene sumando las transmisiones de
+    dentro y de fuera **mientras ningún ticker esté a la vez dentro y fuera**;
+    si lo está, la vista de cartera mezcla las dos colas y la fiscal no.
+  - Lagunas: desarrollo reglamentario del 95 ter.10 (la DF 11ª.3 a impide
+    contratar la cuenta hasta la orden ministerial), movilización, 95 ter.8 y
+    9, reducciones de capital dentro, la cuenta «Reinversión» (DA 66ª) y la
+    exportación CSV, que no lleva `cuenta`. Una adquisición dentro en la
+    ventana de una pérdida de fuera solo avisa (¿alcanza el art. 33.5?).
+- **Simulador «si vendo X» (F8, `cartera/irpf/simulador.py`).** No tiene
+  aritmética propia: añade la venta hipotética al libro (id mayor que todos,
+  así va la última de su día) y corre `hechos_fiscales` → `ejercicio` sin ella
+  y con ella. Enseña la diferencia: lotes gastados por ISIN (`parcial` si del
+  lote quedan títulos), resultado y computable, los dos cajones, la
+  compensación del 25 %, qué saldos pendientes se aplican y cuáles siguen
+  caducando al cierre, la ventana de valores homogéneos (lo que ya se difiere
+  con lo apuntado y el día D hasta el que una adquisición diferiría el resto),
+  la retención estimada (19 % de la ganancia en el reembolso de un fondo,
+  ninguna en un ETF ni en cripto; otro valor, `null` con su `why`) y, bajo
+  `estimacion`, base liquidable, cuota estatal y autonómica, deducción por
+  doble imposición y cuota tras ella. Cada importe es `{antes, despues,
+  diferencia}`; sin uno de los dos, la diferencia es `null`.
+  - Escenarios: `comparar` corre la misma operación en dos fechas (por
+    defecto, la elegida y el 1 de enero siguiente) y `diferencias` dice en
+    frases en qué difieren —la cuota, un saldo que caduca al cierre, los saldos
+    aplicados, el día D— sin elegir ninguno: el test de `tests/test_plan.py`
+    prohíbe también «mejor» y «peor». Un ejercicio sin escala (2027 hoy) deja
+    su cuota en `null`, nunca la del año anterior.
+  - La ruta conserva sus claves (`qty`, `short`, `result`, `lots`, `tax`,
+    `taxable_base`, `losses_used`…) derivadas de esa diferencia, y añade
+    `simulacion`, `escenarios` y `diferencias`. Dos cambios de significado,
+    medidos: `other_gains` son ahora las ganancias del año **fuera** del libro
+    (las del libro ya están en el ejercicio), y `pending_losses`, si se pasa,
+    sustituye a los saldos apuntados por uno «sin año». Sin él, el simulador
+    consume los saldos fechados de `irpf_saldos_pendientes` (aviso de L7).
+- **Lo exacto y lo estimado, separados**: los cajones salen del libro; la base
+  liquidable y la cuota van bajo `estimacion`, etiquetadas.
+- **`null` no es cero.** Un hecho sin cambio en euros, o sin fecha, deja el
+  ejercicio `completo: false` y sin cuota.
+- **Sin lenguaje de orden**: `tests/test_plan.py` y `tests/test_irpf_api.py`
+  recorren todos los textos fiscales.
 
 ### 6.8 Coherencia del gráfico
 
@@ -507,8 +799,8 @@ Ordenados por lo que aportarían a quien tiene dinero dentro.
 
 1. **Aportación periódica / calendario de flujos.** No hay vista de «cuánto metí
    y cuándo». La serie de flujos ya está calculada.
-2. **Simulador fiscal «si vendo X»**. El FIFO ya está; falta la proyección de la
-   plusvalía y la compensación de minusvalías.
+2. ~~**Simulador fiscal «si vendo X»**.~~ **RESUELTO (F8):** sobre el ejercicio
+   completo, con compensación, arrastre y escenarios por fecha (§6.7 bis).
 3. **Beta y correlación contra el índice**, no sólo entre posiciones.
 4. **Divisa agregada**: el reparto activo/divisa es por posición; falta la
    exposición neta por divisa de toda la cartera.
@@ -546,6 +838,17 @@ Ordenados por lo que aportarían a quien tiene dinero dentro.
 | `tests/test_positions_domain.py` | 27 | la aritmética del dinero, sin Flask ni red |
 | `tests/test_cartera.py` | 26 | contabilidad y vocabulario |
 | `tests/test_cartera_dividendos_edicion.py` | 22 | dividendos, corrección, zonas, divisa |
+| `tests/test_irpf_dividendos.py` | 17 | desglose del dividendo, gasto deducible, tipo medio, art. 80 |
+| `tests/test_irpf_dividendos_api.py` | 12 | migración aditiva, alta, edición, CSV y bloque del ejercicio |
+| `tests/test_irpf_traspasos.py` | 12 | traspaso entre IIC: lotes por fecha original, coste trasladado, R7 que viaja, retención |
+| `tests/test_irpf_traspasos_api.py` | 14 | alta, validación (ETF, no fondo, extranjero, de más), CSV, alertas, ejercicio |
+| `tests/test_irpf_cripto.py` | 20 | permuta en dos transmisiones, cola por moneda, comisión, R7 fuera, recompensa, saldos, compute() y okx.py sin cambios |
+| `tests/test_irpf_cripto_api.py` | 4 | alta y CSV de una recompensa, rechazo fuera de cripto, bloque del ejercicio |
+| `tests/test_irpf_lucrativas.py` | 15 | donación lote a lote (STS 616/2024), herencia, derechos, liberadas, DT 9ª, identidad con compute() |
+| `tests/test_irpf_informativas.py` | 10 | 720/721: umbral conjunto, entidad ES, sin precio, media del 4.º trimestre, +20.000 €, extinción, OKX |
+| `tests/test_irpf_cuenta_fe.py` | 20 | 95 ter: cola propia, sin integrar dentro, fórmula total y parcial, 5 años estrictos, más antiguas primero, tope de 10.000 €, pérdida en espera, 150.000 €, identidad |
+| `tests/test_irpf_cuenta_fe_api.py` | 7 | movimiento dentro, lados rechazados, límite, VL obligatorio, borrado comprobado, ejercicio |
+| `tests/test_irpf_informativas_api.py` | 7 | alta de los lados nuevos, entidades, declarado, CSV de ida y vuelta y de antes |
 | `tests/test_cartera_backup.py` | 18 | copia, verificación, rotación |
 | `tests/test_geo.py` | 18 | transparencia por país |
 | `tests/test_instrument_name.py` | 16 | identidad del instrumento |
