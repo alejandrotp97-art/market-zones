@@ -25,10 +25,13 @@ from concurrent.futures import ThreadPoolExecutor
 from . import cycle as C
 from . import news as N
 from . import pillars as P
+from . import recession as R
 from . import sources as S
 
 SNAPSHOT_PATH = os.path.join(S.DEFAULT_DIR, "ciclo.json")
 HEADLINES_SHOWN = 8
+# USREC no es un indicador: es la etiqueta con la que se entrena la probabilidad de recesión.
+FRED_FETCH = P.FRED_IDS + ["USREC"]
 
 SUBSTITUTES = [
     {"wanted": "The Conference Board — LEI", "used": "CLI de la OCDE (EE. UU. y G20)",
@@ -58,7 +61,7 @@ def collect(cache: S.Cache) -> tuple[dict, list[dict], list[dict]]:
 
     # FRED aguanta bien unas pocas peticiones en paralelo; en serie se sumarían las 20 latencias.
     with ThreadPoolExecutor(6) as ex:
-        for sid, s, st in ex.map(one, P.FRED_IDS):
+        for sid, s, st in ex.map(one, FRED_FETCH):
             status.append(st)
             if s:
                 data[sid] = s
@@ -85,6 +88,7 @@ def snapshot(data: dict, headlines: list[dict], status: list[dict],
     today = today or dt.date.today().isoformat()
     tone = N.tone(headlines)
     data = dict(data)
+    usrec = data.pop("USREC", None)
     if tone["score"] is not None:
         data["NEWS_TONE"] = [(today, tone["score"])]
     r = C.classify(data)
@@ -92,6 +96,9 @@ def snapshot(data: dict, headlines: list[dict], status: list[dict],
         # Presente pero inservible (viejo o sin historia para el impulso): una
         # foto sin fase dejaría la tarjeta en blanco.
         raise BuildError("el CLI de la OCDE no tiene un dato reciente con el que situar el reloj")
+    now_x = R.row({"level": r["clock"]["level"], "composite": r["composite"],
+                   "sahm": next((i["value"] for p in r["pillars"] for i in p["indicators"] if i["key"] == "sahm"), None)})
+    r["recession"] = R.estimate(r["history"], usrec, now_x)
     shown = sorted(tone["headlines"], key=lambda h: h["mood"] == 0)   # estable: primero con tono
     r.update({
         "generated_at": time.time() if now is None else now,

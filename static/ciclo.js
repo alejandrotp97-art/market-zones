@@ -191,7 +191,7 @@
     }
     box.append(leg, el("p", { class: "mut small" },
       "Por encima de la línea de 100 la economía crece más que su tendencia; por debajo, menos. " +
-      "Debajo y cayendo es Recesión mientras no haya estrés grave; con él, Crisis."),
+      "Debajo y cayendo es Desaceleración mientras no haya estrés grave; con él, Crisis."),
     el("details", { class: "ciclo-runs" }, el("summary", {}, `Ver los ${tb.children.length} tramos en tabla`), tb));
 
     // Se dibuja a la anchura real (el texto del SVG no se deforma) y se
@@ -211,7 +211,16 @@
     box.append(el("div", { class: "ciclo-phase" },
       el("i", { class: "ph-sw", style: `background:${color(d.phase)}` }),
       el("span", { class: "ph-name" }, phaseLabel(d, d.phase)),
-      el("span", { class: "ph-conf", title: "Probabilidad de la fase leída" }, `${pct(d.confidence)} de confianza`)));
+      el("span", { class: "ph-conf", title: "Peso de esta fase en el reloj de la OCDE. No es la probabilidad de una recesión." },
+        `${pct(d.confidence)} según el reloj`)));
+    const rr = d.recession;
+    if (rr) {
+      box.append(el("p", { class: "ciclo-rec",
+        title: `Logística sobre regla de Sahm, CLI y termómetro compuesto, entrenada con el NBER hasta ${rr.trained_through} ` +
+          `(${rr.positives} meses de recesión de ${rr.n}). Fuera de muestra: Brier ${num(rr.brier_oos, 3)} ` +
+          `frente a ${num(rr.brier_base, 3)} de la tasa base. Solo tres recesiones para aprender: tómalo como orientación.` },
+        el("b", {}, `Probabilidad de recesión (NBER): ${pct(rr.prob)}`)));
+    }
     const c = d.clock;
     box.append(el("p", { class: "ciclo-why" }, WHY[d.phase] || "",
       el("br"), `CLI OCDE EE. UU. ${num(c.level)} (${mes(c.date)}), impulso ${signed(c.momentum, 3)} pts/mes`,

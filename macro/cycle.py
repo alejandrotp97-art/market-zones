@@ -6,7 +6,7 @@ El CLI de la OCDE está ajustado en amplitud: 100 es la tendencia de largo plazo
 Dos preguntas bastan para situar la economía:
 
     ¿por encima de su tendencia?  ×  ¿subiendo?
-    sí × sí → Auge          sí × no → Recesión (desaceleración desde arriba)
+    sí × sí → Auge          sí × no → Desaceleración
     no × no → Crisis        no × sí → Recuperación
 
 Cada respuesta es una probabilidad (una logística sobre la distancia a 100 y
@@ -18,18 +18,18 @@ CRISIS NO ES «DEBAJO Y CAYENDO»
 El reloj mide el ciclo de CRECIMIENTO, no el de negocio: crecer por debajo de la
 tendencia no es una crisis. Validado contra las recesiones del NBER (2000-2026),
 el cuadrante «debajo y cayendo» a secas marcaba Crisis en 78 meses de expansión
-(2012, 2016, 2023). Por eso ese cuadrante es Recesión (contracción) y sólo se
+(2012, 2016, 2023). Por eso ese cuadrante es Desaceleración y sólo se
 vuelve Crisis en la proporción de su severidad: alarmas graves y un compuesto
 de pilares hundido. Con eso quedan 24 meses —2002, 2011, el COVID—, todos de
 estrés real, y los 28 meses de recesión del NBER siguen cayendo en Crisis o
-Recesión.
+Desaceleración.
 
 EL ESTRÉS
 ---------
 El CLI es lento y se revisa. Los mercados de crédito, la volatilidad y el empleo
 avisan antes de que el CLI cruce 100. Cada alarma GRAVE traslada un 20 % de la
-probabilidad un paso hacia la crisis (Auge→Recesión, Recuperación→Crisis,
-Recesión→Crisis), hasta un 75 %; un compuesto de pilares muy negativo suma su
+probabilidad un paso hacia la crisis (Auge→Desaceleración, Recuperación→Crisis,
+Desaceleración→Crisis), hasta un 75 %; un compuesto de pilares muy negativo suma su
 parte. Las alarmas leves (curva invertida, peticiones de subsidio al alza) se
 enseñan, pero no mueven la fase: avisan con meses o años de adelanto y moverla
 con ellas sería anunciar crisis demasiado pronto.
@@ -47,7 +47,7 @@ from .sources import Series
 
 PHASES = [
     ("auge", "Auge"),
-    ("recesion", "Recesión"),
+    ("recesion", "Desaceleración"),   # clave histórica: la foto y los colores la usan
     ("crisis", "Crisis"),
     ("recuperacion", "Recuperación"),
 ]
@@ -174,6 +174,8 @@ def history(data: dict[str, Series], start: str = "2000-06", end: str | None = N
                     "level": pt["level"] if pt else None,
                     "momentum": pt["momentum"] if pt else None,
                     "composite": r["evaluation"]["composite"],
+                    "sahm": next((i["value"] for p in r["evaluation"]["pillars"] for i in p["indicators"]
+                                  if i["key"] == "sahm"), None),
                     "severe": sum(a["severe"] for a in r["alarms"])})
     return out
 
@@ -203,5 +205,5 @@ def classify(data: dict[str, Series], date: str | None = None, start: str = "200
         "trail": trail,
         # La onda de la tarjeta: CLI − 100 mes a mes con su fase.
         "history": [{"month": h["month"], "phase": h["phase"], "composite": h["composite"],
-                     "level": h["level"], "momentum": h["momentum"]} for h in hist],
+                     "level": h["level"], "momentum": h["momentum"], "sahm": h["sahm"]} for h in hist],
     }
