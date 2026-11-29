@@ -26,7 +26,7 @@ El detalle normativo (reglas R1–R17, invariantes §3, fases §4) está en `doc
 |---|---|---|---|---|
 | T0 | plan + este documento | inline | hecho | — |
 | T1 | S0, S1 | inline | hecho (RED→GREEN, 11 tests) | ver git log |
-| T2 | S0, S2 | delegado (contexto) | pendiente | |
+| T2 | S0, S2 | delegado (contexto) | hecho (34 tests nuevos, RED→GREEN) | ver git log |
 | T3 | S0, S3 | delegado (contexto) | pendiente | |
 | T4 | S0, S4 | delegado (contexto) | pendiente | |
 | T5 | S0, S5 | delegado (contexto) | pendiente | |
@@ -44,3 +44,4 @@ Ruta: el padre escribe T1. De T2 en adelante va un escritor acotado por tarea, e
 - **L3** (usuario): «Comienza con todos»
 - **L4** Decisión: el motor fiscal vive en un paquete puro, `cartera/irpf/`, que es el ÚNICO FIFO fiscal. `compute()` mantiene `realized_fifo` por ticker para la vista de cartera, y un test de identidad fija que los dos coinciden cuando cada ISIN tiene un solo ticker. Así se evita reescribir el motor de valoración, que alimenta todo el panel.
 - **L5** Riesgo: alto en T2, T4, T5 y T6 (formato de datos guardados e importación). Copia de seguridad antes de cada migración y verificador independiente al final de la feature.
+- **L6** T2 hecho. Supuestos expuestos en la API (`supuestos`): arrastre del más antiguo al más reciente; el límite del 25 % se comparte entre la compensación del año y la de años anteriores; un saldo que la persona introduce sustituye al que calcula el libro para su año y cajón; los «sin año» solo se aplican al ejercicio que se consulta. Tablas nuevas: `irpf_saldos_pendientes` y `data_migrations`.

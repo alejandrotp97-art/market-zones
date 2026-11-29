@@ -57,6 +57,10 @@ from cartera.fiscal import simulate_sale as _simulate_sale
 # movimiento no depende de que haya un navegador delante. Aquí dentro siguen
 # siendo detalles internos, así que se reexportan con el guion bajo con el que
 # los llama el resto de este fichero.
+from cartera.irpf.ejercicio import CAJONES as _IRPF_CAJONES
+from cartera.irpf.ejercicio import ejercicio as _irpf_ejercicio
+from cartera.irpf.lotes import hechos_fiscales as _hechos_fiscales
+from cartera.irpf.lotes import publicar as _hecho_publico
 from cartera.lookthrough import sector_exposure as _sector_exposure
 from cartera.lookthrough import xray as _xray
 from cartera.parsing import CARTERA_EXPORT_COLS, COLSYN
@@ -1085,6 +1089,24 @@ def _cartera_conn():
     # teclearlas cada vez garantiza que un día se teclee otra cifra distinta.
     if "pending_losses" not in goal_cols:
         c.execute("ALTER TABLE portfolio_goal ADD COLUMN pending_losses REAL")
+    # Saldos negativos pendientes de compensar (art. 49.2 LIRPF), uno por AÑO DE
+    # ORIGEN y por CAJÓN, porque cada uno caduca a los cuatro años de su origen
+    # y se compensa con su propia regla. Sustituye al número único de
+    # `portfolio_goal.pending_losses`, que no sabía ni de qué año venía ni
+    # cuándo caducaba. `ano_origen` NULL es «sin año»: lo que había antes de la
+    # tabla, mientras nadie diga de qué ejercicio sale. `importe` es la cuantía
+    # del saldo negativo, en positivo.
+    c.execute("""CREATE TABLE IF NOT EXISTS irpf_saldos_pendientes(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ano_origen INTEGER,
+        cajon TEXT NOT NULL CHECK (cajon IN ('ganancias','rendimientos')),
+        importe REAL NOT NULL CHECK (importe > 0),
+        origen TEXT NOT NULL DEFAULT 'manual', nota TEXT,
+        created TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    # Migraciones de DATOS ya hechas. Hace falta una marca aparte porque el
+    # estado de las tablas no basta para saberlo: si alguien borra el saldo
+    # migrado, la tabla vuelve a estar vacía y la migración lo resucitaría.
+    c.execute("""CREATE TABLE IF NOT EXISTS data_migrations(
+        nombre TEXT PRIMARY KEY, ts TEXT DEFAULT CURRENT_TIMESTAMP)""")
     # El libro guarda lo que teclea la persona, y «BITCOIN EUR» se apuntó como
     # ticker porque no había nada que lo tradujese: no es un símbolo de Yahoo,
     # no tiene divisa y la posición se caía de todos los totales. Ahora esa
@@ -1118,7 +1140,78 @@ def _cartera_conn():
                 c.execute("UPDATE instrument_meta SET ticker=? WHERE ticker=?",
                           (nuevo, viejo))
     c.commit()
+    _migrar_minusvalias_pendientes(c)
     return c
+
+
+def _migrar_minusvalias_pendientes(c):
+    """`portfolio_goal.pending_losses` -> un saldo «sin año» del cajón de
+    ganancias, UNA vez, con copia de seguridad antes.
+
+    El número viejo no dice de qué año viene, así que no se reparte entre años:
+    se queda como «sin año» y el ejercicio fiscal lo avisa hasta que alguien le
+    ponga fecha. La columna vieja NO se borra: una copia restaurada o una
+    versión anterior del panel la siguen leyendo.
+
+    Si la copia falla, no se escribe nada y se reintenta en la próxima
+    conexión: migrar datos guardados sin copia es justo lo que no se hace.
+    Lo normal —sin número viejo o ya migrado— son dos consultas que no
+    encuentran nada.
+    """
+    if c.execute("SELECT 1 FROM data_migrations WHERE nombre='pending_losses'").fetchone():
+        return
+    row = c.execute("SELECT pending_losses FROM portfolio_goal WHERE id=1").fetchone()
+    viejo = float(row[0]) if row and row[0] else 0.0
+    if viejo <= 0:
+        return
+    try:
+        import backup_cartera as _bk
+        rc = _bk.make_backup(CARTERA_DB, _backup_dir(), quiet=True)
+    except Exception:
+        rc = 1
+    if rc == 1:
+        return
+    c.execute("INSERT INTO irpf_saldos_pendientes(ano_origen, cajon, importe, origen, nota) "
+              "VALUES(NULL, 'ganancias', ?, 'migracion', ?)",
+              (viejo, "minusvalías pendientes del plan, sin año de origen"))
+    c.execute("INSERT INTO data_migrations(nombre) VALUES('pending_losses')")
+    c.commit()
+
+
+def _reflejar_minusvalias_del_plan(c, valor):
+    """El campo «minusvalías pendientes» del plan escribe el saldo «sin año».
+
+    Así el formulario de siempre sigue funcionando y no hay dos números que
+    puedan contradecirse: el plan y el ejercicio leen la misma fila.
+    """
+    c.execute("DELETE FROM irpf_saldos_pendientes WHERE origen='migracion'")
+    if valor:
+        c.execute("INSERT INTO irpf_saldos_pendientes(ano_origen, cajon, importe, origen, nota) "
+                  "VALUES(NULL, 'ganancias', ?, 'migracion', ?)",
+                  (float(valor), "minusvalías pendientes del plan, sin año de origen"))
+    c.execute("INSERT OR IGNORE INTO data_migrations(nombre) VALUES('pending_losses')")
+
+
+def _minusvalias_guardadas(year):
+    """Lo que el simulador «si vendo» aplica como minusvalías pendientes.
+
+    Suma los saldos del cajón de ganancias vivos en `year`: los «sin año» y los
+    de los cuatro ejercicios anteriores. Es el importe de origen, sin descontar
+    lo ya gastado: el simulador no recorre la cadena del arrastre (eso lo hace
+    el ejercicio fiscal). Si la migración no pudo hacerse todavía, el número
+    viejo del plan sigue mandando.
+    """
+    with _cartera_conn() as c:
+        if not c.execute("SELECT 1 FROM data_migrations "
+                         "WHERE nombre='pending_losses'").fetchone():
+            row = c.execute("SELECT pending_losses FROM portfolio_goal WHERE id=1").fetchone()
+            if row and row[0]:
+                return float(row[0])
+        (total,) = c.execute(
+            "SELECT COALESCE(SUM(importe), 0) FROM irpf_saldos_pendientes "
+            "WHERE cajon='ganancias' AND (ano_origen IS NULL OR "
+            "(ano_origen < ? AND ano_origen >= ?))", (year, year - 4)).fetchone()
+    return float(total)
 
 
 def _portfolio_goal():
@@ -3038,7 +3131,13 @@ def api_cartera_plan():
         c.execute("INSERT INTO portfolio_goal(id) VALUES(1) "
                   "ON CONFLICT(id) DO NOTHING")
         sets = ", ".join(f"{k}=?" for k in campos)
+        (antes,) = c.execute("SELECT pending_losses FROM portfolio_goal WHERE id=1").fetchone()
         c.execute(f"UPDATE portfolio_goal SET {sets} WHERE id=1", tuple(campos.values()))
+        # El formulario del plan manda TODOS sus campos en cada guardado. Solo un
+        # cambio real del número toca el saldo «sin año»: si no, guardar el
+        # capital objetivo resucitaría un saldo que se borró o se fechó a mano.
+        if "pending_losses" in campos and campos["pending_losses"] != antes:
+            _reflejar_minusvalias_del_plan(c, campos["pending_losses"])
         # Un plan sin ningún campo declarado se borra: así `_portfolio_goal`
         # devuelve None y la pantalla vuelve a ofrecer declararlo, en vez de
         # enseñar una ficha vacía que parece rota.
@@ -3274,7 +3373,7 @@ def api_cartera_simular_venta():
             ya = max(0.0, _realized_this_year(p["movements"], year))
         except Exception:
             ya = 0.0
-    guardadas = (_portfolio_goal() or {}).get("pending_losses") or 0.0
+    guardadas = _minusvalias_guardadas(year)
     pendientes = num("pending_losses", guardadas)
 
     sim = _simulate_sale(lots, qty, pos["last"], fee=num("fee", 0.0),
@@ -3303,6 +3402,97 @@ def api_cartera_simular_venta():
         "repurchase": recompras, "listed": cotiza,
         "base": BASE_CCY,
     }, max_age=0)
+
+
+def _irpf_saldos():
+    with _cartera_conn() as c:
+        cur = c.execute("SELECT id, ano_origen, cajon, importe, origen, nota, created "
+                        "FROM irpf_saldos_pendientes ORDER BY ano_origen IS NULL, ano_origen, id")
+        cols = [x[0] for x in cur.description]
+        return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+
+@app.route("/api/cartera/irpf/ejercicio")
+def api_cartera_irpf_ejercicio():
+    """El ejercicio fiscal de un año: lo exacto del libro y lo estimado, aparte.
+
+    Los hechos salen del FIFO fiscal (`cartera.irpf.lotes`, por ISIN) y la
+    integración de `cartera.irpf.ejercicio`. Los saldos apuntados a mano entran
+    en el arrastre; el resto de rentas del ahorro, no, porque no se ven.
+    """
+    hoy = int(str(pd.Timestamp.today().normalize())[:4])
+    raw = request.args.get("ano") or str(hoy)
+    try:
+        ano = int(raw)
+    except ValueError:
+        return jsonify({"error": "«año» ilegible"}), 400
+    if not (1990 <= ano <= hoy + 1):
+        return jsonify({"error": "«año» fuera de rango"}), 400
+    movs = _cartera_payload()["movements"]
+    hechos = _hechos_fiscales(movs, _Market())
+    saldos = _irpf_saldos()
+    e = _irpf_ejercicio(hechos, ano, saldos)
+    del_ano = [_hecho_publico(h) for h in hechos if h.get("ano") == ano]
+    return _json_response({
+        **e,
+        "transmisiones": [h for h in del_ano if h["tipo"] == "transmision"],
+        "rendimientos": [h for h in del_ano if h["tipo"] != "transmision"],
+        "saldos": saldos,
+        "anos": sorted({h["ano"] for h in hechos if h.get("ano")} | {hoy}),
+        "base": BASE_CCY,
+    }, max_age=0)
+
+
+@app.route("/api/cartera/irpf/saldos", methods=["POST"])
+def api_cartera_irpf_saldos():
+    """Alta, cambio o baja de un saldo negativo pendiente de ejercicios anteriores.
+
+    `{ano_origen, cajon, importe, nota}` da de alta (o cambia, con `id`);
+    `{id, delete: true}` lo borra. Un año vacío es «sin año»: se acepta, y el
+    ejercicio avisa de que su caducidad no se puede calcular.
+    """
+    d = request.get_json(force=True, silent=True) or {}
+    sid = d.get("id")
+    if sid is not None and (isinstance(sid, bool) or not str(sid).isdigit()):
+        return jsonify({"error": "«id» ilegible"}), 400
+    if d.get("delete"):
+        if sid is None:
+            return jsonify({"error": "falta el «id» del saldo"}), 400
+        with _cartera_conn() as c:
+            c.execute("DELETE FROM irpf_saldos_pendientes WHERE id=?", (int(sid),))
+        return jsonify({"saldos": _irpf_saldos()})
+
+    hoy = int(str(pd.Timestamp.today().normalize())[:4])
+    raw = d.get("ano_origen")
+    if raw in (None, ""):
+        ano = None
+    else:
+        try:
+            if isinstance(raw, bool):
+                raise ValueError
+            ano = int(str(raw))
+        except ValueError:
+            return jsonify({"error": "«año de origen» ilegible"}), 400
+        if not (1990 <= ano <= hoy):
+            return jsonify({"error": "«año de origen» fuera de rango"}), 400
+    cajon = str(d.get("cajon") or "")
+    if cajon not in _IRPF_CAJONES:
+        return jsonify({"error": "«cajón» tiene que ser ganancias o rendimientos"}), 400
+    importe = _num(d.get("importe"))
+    if importe is None or not (0 < importe <= 1e9):
+        return jsonify({"error": "«importe» fuera de rango"}), 400
+    nota = str(d.get("nota") or "").strip()[:200] or None
+    with _cartera_conn() as c:
+        if sid is None:
+            c.execute("INSERT INTO irpf_saldos_pendientes(ano_origen, cajon, importe, nota) "
+                      "VALUES(?,?,?,?)", (ano, cajon, importe, nota))
+        # Un saldo editado aquí pasa a ser «manual»: deja de ser el reflejo del
+        # campo del plan, y guardar el plan ya no lo pisa.
+        elif not c.execute("UPDATE irpf_saldos_pendientes SET ano_origen=?, cajon=?, "
+                           "importe=?, nota=?, origen='manual' WHERE id=?",
+                           (ano, cajon, importe, nota, int(sid))).rowcount:
+            return jsonify({"error": "no hay ningún saldo con ese «id»"}), 404
+    return jsonify({"saldos": _irpf_saldos()})
 
 
 @app.route("/api/cartera/divisa")

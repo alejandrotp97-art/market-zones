@@ -62,13 +62,15 @@ from .returns import currency_split
 BASE_CCY = "EUR"
 
 
-def compute(movs, market) -> list[dict]:
-    """Posiciones valoradas en euros: valor de mercado al cambio de HOY, coste al
-    cambio de la fecha de cada compra. `avg_cost` y `last` se quedan en la
-    divisa nativa del instrumento.
+def fx_lookup(market, tickers):
+    """`(divisa por ticker, fx_on)`: la regla del tipo de cambio de una fecha.
+
+    Vive fuera de `compute()` porque el FIFO fiscal (`cartera.irpf.lotes`)
+    valora los mismos movimientos con el mismo cambio, y dos copias de esta
+    regla acabarían dando dos euros distintos para la misma operación.
+    `fx_on(divisa, fecha)` devuelve EUR por unidad en esa fecha, o None si no
+    se puede saber. Quien llama ya ha hecho `market.warm(tickers)`.
     """
-    tickers = {m["ticker"] for m in movs}
-    market.warm(tickers)
     ccy = {t: market.currency(t) for t in tickers}
     fxser = {cu: market.fx_series(cu) for cu in set(ccy.values()) if cu}
 
@@ -90,6 +92,18 @@ def compute(movs, market) -> list[dict]:
             pass
         sub = s[s.index <= d]
         return float(sub.iloc[-1]) if len(sub) else float(s.iloc[0])
+
+    return ccy, fx_on
+
+
+def compute(movs, market) -> list[dict]:
+    """Posiciones valoradas en euros: valor de mercado al cambio de HOY, coste al
+    cambio de la fecha de cada compra. `avg_cost` y `last` se quedan en la
+    divisa nativa del instrumento.
+    """
+    tickers = {m["ticker"] for m in movs}
+    market.warm(tickers)
+    ccy, fx_on = fx_lookup(market, tickers)
 
     agg = {}
     # Los movimientos sin fecha ordenan los ÚLTIMOS, no los primeros. La cadena

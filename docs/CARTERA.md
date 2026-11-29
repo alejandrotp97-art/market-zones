@@ -63,6 +63,26 @@ instrumento, no de la operación. Si vivieran en el movimiento, dos compras del
 mismo fondo podrían declarar comisiones distintas y la cartera no sabría cuál
 creer. Sobreviven a vender la posición entera.
 
+### `irpf_saldos_pendientes` — saldos negativos de ejercicios anteriores
+
+| Columna | Notas |
+|---|---|
+| `id` | PK |
+| `ano_origen` | ejercicio en que se generó el saldo. **NULL = «sin año»**: no se sabe, y el ejercicio lo avisa |
+| `cajon` | `ganancias` (ganancias y pérdidas por transmisión) · `rendimientos` (capital mobiliario) |
+| `importe` | cuantía del saldo negativo, **en positivo** |
+| `origen` | `manual` · `migracion` (el reflejo del campo «minusvalías pendientes» del plan) |
+| `nota`, `created` | |
+
+Sustituye a `portfolio_goal.pending_losses`, un número único sin año, sin
+cajón y sin caducidad. **Migración** (en `_cartera_conn`, una sola vez, marcada
+en `data_migrations`): si ese número es distinto de cero, se saca copia de
+seguridad y pasa a una fila «sin año» del cajón de ganancias. Si la copia
+falla, no se escribe y se reintenta en la siguiente conexión. La columna vieja
+no se borra. El campo del plan sigue funcionando: un cambio real de su valor
+reescribe la fila `migracion`; editar esa fila desde el ejercicio la pasa a
+`manual` y la desliga del plan.
+
 ### Los tres movimientos, y qué toca cada uno
 
 | | Cantidad | Coste | Dónde cae |
@@ -88,6 +108,9 @@ cartera/positions.py  247 líneas · movimientos -> posiciones valoradas
 cartera/returns.py               · rentabilidad, riesgo, diversificación, rebalanceo
 cartera/plan.py                  · aportaciones, objetivo propio y reglas de atención
 cartera/fiscal.py                · simulador de venta: FIFO, tramos, compensación
+cartera/irpf/normativa.py        · escalas del ahorro por ejercicio y parámetros, con su fuente del BOE
+cartera/irpf/lotes.py            · el FIFO FISCAL: colas por ISIN -> hechos fiscales
+cartera/irpf/ejercicio.py        · ejercicio: dos cajones, compensación del 25 %, arrastre a 4 años
 cartera/exposure.py              · divisa por cotización y por transparencia
 cartera/splits.py                · detección y ajuste de splits
 dashboard.py                     · Flask: rutas, cachés, límite de tasa, CSRF, SQLite, adaptadores Yahoo
@@ -103,6 +126,13 @@ templates/cartera.html 264 líneas
 con seis métodos (`warm`, `currency`, `base_factor`, `fx_series`, `fx_now`,
 `last_price`). Por eso la regla de que un coste medio usa el cambio del día de
 la compra se puede comprobar sin tocar Yahoo.
+
+**Dos FIFO, uno fiscal.** `compute()` agrupa los lotes por TICKER, que es como
+se lee una cartera. `cartera/irpf/lotes.py` los agrupa por **ISIN** (art. 37.2
+LIRPF: valores homogéneos), y es el único FIFO del que sale lo fiscal. Los dos
+usan el mismo cambio por fecha (`positions.fx_lookup`), y un test de identidad
+fija que, con un ticker por ISIN, el resultado de cada año coincide con la
+diferencia de `realized_fifo`.
 
 ---
 
@@ -132,6 +162,8 @@ la compra se puede comprobar sin tocar Yahoo.
 | GET | `/api/cartera/aportaciones` | calendario mensual de flujos |
 | POST | `/api/cartera/plan` | objetivo propio: capital, mensual, horizonte |
 | GET | `/api/cartera/simular-venta` | «si vendo X»: FIFO exacto + impuesto estimado |
+| GET | `/api/cartera/irpf/ejercicio` | ejercicio fiscal `?ano=AAAA` (por defecto el actual; 400 si ilegible): cajones exactos, compensación, arrastre, base y cuota estimadas |
+| POST | `/api/cartera/irpf/saldos` | alta (`{ano_origen, cajon, importe, nota}`), cambio (`+id`) o baja (`{id, delete: true}`) de un saldo pendiente |
 | GET | `/api/cartera/divisa` | exposición por divisa, dos lecturas |
 | GET/POST | `/api/cartera/splits` | splits pendientes; aplicar o marcar resuelto |
 | GET | `/api/cartera/periodos` | ganancia y % de cada posición en 1D / 1S / 1M / YTD / 1A / Todo |
@@ -270,7 +302,9 @@ Código: `static/orden.js` y `static/orden.css`.
 6. **Posiciones** — 12 columnas: activo, **zona**, **peso**, cantidad, coste
    medio, invertido, último, valor, P&L no realizado, %, **dividendos**, P&L
    realizado.
-7. **Si vendo… · Qué te cuesta** — simulación de venta; comisiones pagadas,
+7. **Si vendo… · Ejercicio fiscal · Qué te cuesta** — simulación de venta; el
+   ejercicio del año elegido (cajones, compensación, saldos pendientes con su
+   caducidad y cuota estimada, estatal y autonómica); comisiones pagadas,
    retenciones, gastos corrientes y su arrastre a 10 y 20 años.
 8. **El activo y la divisa** — reparto exacto (se oculta si todo está en euros).
 9. **Diversificación real** — «contando líneas» → «apuestas reales», matriz.
@@ -474,6 +508,29 @@ distintas como para cinco fondos del mismo índice.
   falla no se toca una sola fila.
 - **Se saca copia de seguridad antes de reescribir.** Es la única operación del
   panel que modifica movimientos ya apuntados.
+
+### 6.7 bis Ejercicio fiscal (IRPF, base del ahorro)
+
+Reglas y fuentes en `docs/PLAN_FISCALIDAD.md` (R2–R5).
+
+- **Lotes por ISIN, no por ticker.** El mismo ISIN en dos bolsas es una sola
+  cola: una transmisión en la segunda gasta primero el lote más antiguo, aunque
+  esté en la primera. Un símbolo sin ISIN conserva su cola y sale marcado
+  «homogeneidad sin confirmar».
+- **Dos cajones** (rendimientos; ganancias y pérdidas) y **compensación
+  cruzada** hasta el 25 % del saldo positivo del otro cajón. El cupo es
+  conjunto para el año y para el arrastre.
+- **Arrastre a cuatro años** por año de origen y cajón, del más antiguo al más
+  nuevo; el quinto año caduca y el ejercicio dice qué caduca este año. Un saldo
+  apuntado a mano para un año y cajón sustituye al calculado del libro.
+- **El dividendo integra la base por su BRUTO.** La retención es un pago a
+  cuenta, no un gasto.
+- **Lo exacto y lo estimado, separados**: los cajones salen del libro; la base
+  liquidable y la cuota van bajo `estimacion`, etiquetadas.
+- **`null` no es cero.** Un hecho sin cambio en euros, o sin fecha, deja el
+  ejercicio `completo: false` y sin cuota.
+- **Sin lenguaje de orden**: `tests/test_plan.py` y `tests/test_irpf_api.py`
+  recorren todos los textos fiscales.
 
 ### 6.8 Coherencia del gráfico
 

@@ -55,8 +55,57 @@ def test_ningun_aviso_es_una_orden_de_comprar_o_vender():
         eff_n_corr=1.2, eff_n_weights=1.9, coverage_pct=55.0,
         months_since_contribution=9, n_undated=2))
     texto = " ".join(f"{x['title']} {x['why']}" for x in a).lower()
-    for verbo in ("deberías", "compra", "vende", "recomend", "conviene",
-                  "aprovecha", "es momento"):
+    for verbo in VERBOS_DE_ORDEN:
+        assert verbo not in texto, f"aparece «{verbo}»"
+
+
+VERBOS_DE_ORDEN = ("deberías", "compra", "vende", "recomend", "conviene",
+                   "aprovecha", "es momento")
+
+
+def _textos(x):
+    """Todas las cadenas de una salida anidada, claves incluidas."""
+    if isinstance(x, dict):
+        return [t for k, v in x.items() for t in (str(k), *_textos(v))]
+    if isinstance(x, (list, tuple)):
+        return [t for v in x for t in _textos(v)]
+    return [x] if isinstance(x, str) else []
+
+
+def test_ningun_texto_fiscal_es_una_orden():
+    """Plan §3.3: lo fiscal describe «qué pasaría», nunca «qué hacer». Se
+    recorren TODOS los textos que producen los módulos del IRPF, con un libro
+    que pasa por cada rama que escribe algo: cambio que falta, títulos que no
+    están, símbolo sin ISIN, saldo sin año, hecho sin fecha, año sin escala."""
+    from cartera.irpf.ejercicio import ejercicio
+    from cartera.irpf.lotes import hechos_fiscales, publicar
+
+    class Mercado:
+        def warm(self, t): pass
+        def currency(self, t): return "USD" if t == "USX" else "EUR"
+        def base_factor(self, c): return (c, 1.0)
+        def fx_series(self, c): return None
+        def fx_now(self, c): return None if c == "USD" else 1.0
+        def last_price(self, t): return 1.0
+
+    def m(i, side, q, px, date, tk):
+        return {"id": i, "date": date, "ticker": tk, "side": side, "quantity": q,
+                "price": px, "fee": 0.0, "name": "", "kind": ""}
+
+    movs = [m(1, "buy", 10, 100, "2023-01-01", "IE00B4L5Y983.SG"),
+            m(2, "sell", 10, 50, "2023-05-01", "IE00B4L5Y983.DE"),
+            m(3, "buy", 1, 10, "2024-01-01", "USX"),
+            m(4, "sell", 1, 12, "2025-01-01", "USX"),
+            m(5, "div", 1, 5, "2025-02-01", "USX"),
+            m(6, "sell", 3, 1, "2025-03-01", "0P0001CLDK.F"),
+            m(7, "sell", 1, 1, "", "ZZZ")]
+    hechos = hechos_fiscales(movs, Mercado())
+    saldos = [{"id": 1, "ano_origen": None, "cajon": "ganancias", "importe": 10.0}]
+    salidas = [publicar(h) for h in hechos]
+    salidas += [ejercicio(hechos, a, saldos) for a in (2010, 2023, 2024, 2025, 2027)]
+    texto = " ".join(_textos(salidas)).lower()
+    assert "sin año" in texto and "homogeneidad sin confirmar" in texto  # sí hay texto
+    for verbo in VERBOS_DE_ORDEN:
         assert verbo not in texto, f"aparece «{verbo}»"
 
 

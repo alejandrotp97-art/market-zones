@@ -240,6 +240,24 @@
           <div id="fisc"></div>
         </section>
 
+        <!-- ejercicio fiscal: los dos cajones de la base del ahorro, la
+             compensación del 25 % y el arrastre a cuatro años. Lo exacto (del
+             libro, por ISIN) y lo estimado (base y cuota) en bloques aparte. -->
+        <section class="card" id="irpf-card">
+          <div class="card-h"><span>Ejercicio fiscal</span>
+            <select id="irpf-ano" class="mini-sel" aria-label="Ejercicio"></select></div>
+          <div id="irpf"></div>
+          <form id="irpf-form" class="fi-bar" style="margin-top:10px">
+            <label>Año de origen <input type="number" id="irpf-f-ano" step="1" placeholder="sin año"></label>
+            <label>Cajón <select id="irpf-f-cajon">
+              <option value="ganancias">ganancias y pérdidas</option>
+              <option value="rendimientos">rendimientos</option></select></label>
+            <label>Importe (€) <input type="number" id="irpf-f-imp" step="any" min="0" required></label>
+            <button type="submit" class="primary-mini">Apuntar saldo</button>
+            <span class="mut small" id="irpf-f-msg"></span>
+          </form>
+        </section>
+
         <!-- qué cuesta tener esto -->
         <section class="card" id="costes-card">
           <div class="card-h"><span>Qué te cuesta</span>

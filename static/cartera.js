@@ -298,7 +298,7 @@
     if (dataChanged) loadRebal();
     if (dataChanged) { loadZones(); loadPerfYCorr(); loadEstado(); loadAport();
                        loadCcy(); loadClases(); loadPeriodos(); loadSectores(); loadXray();
-                       loadDividendos(); loadFuturos(); }
+                       loadDividendos(); loadFuturos(); loadIrpf(); }
     else paintZones();
     if (reloadHistory) loadHistory();     // skipped on first load: already in flight
   }
@@ -880,6 +880,102 @@
         FISC.gains = $("fi-g").value; FISC.losses = $("fi-l").value; runFisc();
       });
     });
+  }
+
+  // ══ ejercicio fiscal ══════════════════════════════════════════════════
+  // Mismo corte que «si vendo…»: a la izquierda lo que sale del libro (los dos
+  // cajones, por ISIN); a la derecha la integración y la cuota, que es una
+  // estimación porque depende de rentas que este panel no ve. Un importe que
+  // no se pudo valorar sale «—», nunca 0: el ejercicio lo dice con un aviso.
+  let IRPF_ANO = null;
+  const CAJON_ES = { ganancias: "ganancias y pérdidas", rendimientos: "rendimientos" };
+
+  async function loadIrpf() {
+    const host = $("irpf");
+    if (!host) return;
+    const qs = IRPF_ANO ? `?ano=${IRPF_ANO}` : "";
+    let d;
+    try { d = await (await fetch("/api/cartera/irpf/ejercicio" + qs)).json(); }
+    catch (e) { host.innerHTML = `<span class="mut">No pude calcular el ejercicio.</span>`; return; }
+    if (d.error) { host.innerHTML = `<span class="mut">${esc(d.error)}</span>`; return; }
+    IRPF_ANO = d.ano;
+    $("irpf-ano").innerHTML = d.anos.slice().reverse().map((a) =>
+      `<option value="${a}"${a === d.ano ? " selected" : ""}>${a}</option>`).join("");
+    $("irpf-ano").onchange = () => { IRPF_ANO = Number($("irpf-ano").value); loadIrpf(); };
+
+    const ex = d.exacto, est = d.estimacion, arr = d.arrastre, comp = d.compensacion;
+    const fila = (k, v) => `<div class="vs-row"><span>${k}</span><b>${v}</b></div>`;
+    const cuota = est.cuota;
+    const pend = arr.pendientes.map((p) => `<tr>
+      <td>${p.ano_origen == null ? '<b>sin año</b>' : p.ano_origen}</td>
+      <td>${esc(CAJON_ES[p.cajon] || p.cajon)}${p.declarado ? ' <span class="mut small">apuntado</span>' : ""}</td>
+      <td class="num">${eur(p.importe_origen)}</td>
+      <td class="num">${eur(p.restante)}</td>
+      <td>${p.caduca == null ? "—" : p.caduca === d.ano ? `<b style="color:${NEG}">${p.caduca}</b>` : p.caduca}</td>
+      <td>${p.id != null ? `<button type="button" class="ghost" data-irpf-del="${p.id}" title="Quitar este saldo">×</button>` : ""}</td></tr>`).join("");
+    const aplicado = arr.aplicado.map((a) =>
+      fila(`Saldo ${a.ano_origen == null ? "sin año" : a.ano_origen} (${esc(CAJON_ES[a.cajon])}) contra ${esc(CAJON_ES[a.contra])}`,
+           "−" + eur(a.importe))).join("");
+
+    $("irpf").innerHTML = `
+      <div class="fi-two">
+        <div class="fi-block">
+          <div class="ex-h">Del libro · exacto</div>
+          ${fila("Rendimientos del capital (dividendos, bruto)", eur(ex.rendimientos.saldo))}
+          ${fila("Retenciones (pago a cuenta)", eur(ex.retenciones))}
+          ${fila("Ganancias por transmisión", eur(ex.ganancias.ganancias))}
+          ${fila("Pérdidas por transmisión", eur(ex.ganancias.perdidas))}
+          <div class="vs-row vs-tot"><span>Saldo de ganancias y pérdidas</span>
+            <b>${signed(ex.ganancias.saldo, " €")}</b></div>
+          <p class="mut small">${ex.ganancias.n} transmisiones · ${ex.rendimientos.n} cobros.
+            Lotes por ISIN, del más antiguo al más nuevo.</p>
+        </div>
+        <div class="fi-block fi-est">
+          <div class="ex-h">Integración · ${esc(est.etiqueta)}</div>
+          ${comp.ganancias_contra_rendimientos ? fila("Pérdidas compensadas con rendimientos (máx. 25 %)", "−" + eur(comp.ganancias_contra_rendimientos)) : ""}
+          ${comp.rendimientos_contra_ganancias ? fila("Rendimientos negativos compensados con ganancias (máx. 25 %)", "−" + eur(comp.rendimientos_contra_ganancias)) : ""}
+          ${aplicado}
+          ${fila("Base del ahorro: rendimientos", eur(est.base_liquidable.rendimientos))}
+          ${fila("Base del ahorro: ganancias", eur(est.base_liquidable.ganancias))}
+          <div class="vs-row vs-tot"><span>Base liquidable del ahorro</span><b>${eur(est.base_liquidable.total)}</b></div>
+          ${cuota ? `
+            ${fila("Cuota estatal (estimación)", eur(cuota.estatal))}
+            ${fila("Cuota autonómica (estimación)", eur(cuota.autonomica))}
+            <div class="vs-row vs-tot"><span>Cuota íntegra del ahorro (estimación)</span>
+              <b style="color:${NEG}">${eur(cuota.total)}</b></div>
+            <p class="mut small">Escala: ${esc(cuota.fuente)}</p>`
+          : `<p class="mut">Sin cuota estimada: ${esc(est.why)}.</p>`}
+        </div>
+      </div>
+      ${d.avisos.map((a) => `<p class="perf-note">⚠ ${esc(a)}</p>`).join("")}
+      <div class="ex-h" style="margin-top:14px">Saldos negativos pendientes · ${arr.anos} años</div>
+      ${pend ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Origen</th><th>Cajón</th>
+        <th class="num">Importe</th><th class="num">Queda</th><th>Caduca</th><th></th></tr></thead>
+        <tbody>${pend}</tbody></table></div>` : `<p class="mut small">Ninguno a la entrada de ${d.ano}.</p>`}
+      <p class="mut small"><b>Esto no es asesoramiento fiscal.</b> Los cajones salen de este
+        libro; la base y la cuota no conocen las rentas del ahorro de fuera de esta cartera ni
+        el régimen foral. Supuestos: ${d.supuestos.map(esc).join(" ")}</p>`;
+
+    // El formulario vive en la plantilla, no en este innerHTML: se engancha con
+    // `onsubmit` para que repintar el ejercicio no acumule oyentes.
+    $("irpf-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const body = { ano_origen: $("irpf-f-ano").value, cajon: $("irpf-f-cajon").value,
+                     importe: $("irpf-f-imp").value };
+      const r = await send("/api/cartera/irpf/saldos", { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { $("irpf-f-msg").textContent = j.error || "No se pudo apuntar."; return; }
+      $("irpf-f-msg").textContent = "";
+      $("irpf-f-imp").value = "";
+      loadIrpf();
+    };
+    $("irpf").querySelectorAll("[data-irpf-del]").forEach((b) => b.addEventListener("click", async () => {
+      await send("/api/cartera/irpf/saldos", { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: Number(b.dataset.irpfDel), delete: true }) });
+      loadIrpf();
+    }));
   }
 
   // Un porcentaje de caída no duele hasta que se ve en euros. La traducción va

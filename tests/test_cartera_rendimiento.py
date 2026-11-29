@@ -537,6 +537,24 @@ def test_un_fondo_con_punto_en_el_simbolo_SIGUE_sin_cotizar(libro, monkeypatch):
     assert hace90 in [r["date"] for r in d["repurchase"]]
 
 
+def test_las_minusvalias_guardadas_en_el_plan_siguen_llegando_al_simulador(libro):
+    """Antes de la tabla `irpf_saldos_pendientes`, el número del plan era lo que
+    leía el simulador. Sigue siéndolo: el plan lo refleja en el saldo «sin año»."""
+    _post(libro, ticker="AAA", side="buy", quantity=10, price=100, date="2024-01-01")
+    r = libro.post("/api/cartera/plan", json={"pending_losses": 150},
+                   headers={D.CSRF_HEADER: "1"})
+    assert r.status_code == 200
+    d = libro.get("/api/cartera/simular-venta?ticker=AAA&qty=10&other_gains=0").get_json()
+    assert d["losses_stored"] == 150.0
+    assert d["losses_used"] == 150.0                 # 10 × (120 − 100) = 200 de plusvalía
+    assert d["taxable_base"] == 50.0
+
+    libro.post("/api/cartera/plan", json={"pending_losses": None},
+               headers={D.CSRF_HEADER: "1"})
+    d = libro.get("/api/cartera/simular-venta?ticker=AAA&qty=10&other_gains=0").get_json()
+    assert d["losses_stored"] == 0.0
+
+
 def test_un_instrumento_que_no_esta_en_cartera_da_404(libro):
     _post(libro, ticker="AAA", side="buy", quantity=10, price=100)
     assert libro.get("/api/cartera/simular-venta?ticker=ZZZ&qty=1").status_code == 404
