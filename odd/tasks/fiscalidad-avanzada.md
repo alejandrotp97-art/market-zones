@@ -28,7 +28,7 @@ El detalle normativo (reglas R1–R17, invariantes §3, fases §4) está en `doc
 | T1 | S0, S1 | inline | hecho (RED→GREEN, 11 tests) | ver git log |
 | T2 | S0, S2 | delegado (contexto) | hecho (34 tests nuevos, RED→GREEN) | ver git log |
 | T3 | S0, S3 | delegado (contexto) | hecho (21 tests de recompra + 5 de los avisos de L7) | ver git log |
-| T4 | S0, S4 | delegado (contexto) | pendiente | |
+| T4 | S0, S4 | delegado (contexto) | hecho (29 tests + 2 de etiquetas) | ver git log |
 | T5 | S0, S5 | delegado (contexto) | pendiente | |
 | T6 | S0, S6 | delegado (contexto) | pendiente | |
 | T7 | S0, S7 | delegado (contexto) | pendiente | |
@@ -48,3 +48,4 @@ Ruta: el padre escribe T1. De T2 en adelante va un escritor acotado por tarea, e
 - **L7** Revisión nativa de T1+T2 (`8b96005..bc15767`): concedida, aprobada y acuse quemado. Lentes: riesgo, resiliencia y fiabilidad. Siete avisos no bloqueantes que pasan a T3 como trabajo aparte: la copia de seguridad se reintenta en cada conexión si falla (dashboard.py:1167-1173); carrera en la migración (1161-1178); borrar un id que no existe devuelve ok (3458-3463); el plan y el saldo pueden divergir (1187-1192); el simulador no consume los saldos (1210-1214, queda para F8); `cartera.js:974-979` ignora el fallo al borrar.
 - **L8** T3 hecho. La ventana se cuenta en meses naturales con los extremos incluidos. El diferimiento es proporcional a la cantidad recomprada (criterio AEAT, en `supuestos`). `repurchase_risk` usa ahora la misma ventana: cambio de comportamiento intencionado, porque antes eran 60/365 días. Corregidos los avisos 1-4 de L7. Laguna: el art. 33.5 e) (resto de elementos) no está modelado.
 - **L9** (2026-11-29) Revisión nativa de T3 (`bc15767..6e02ab3`, linaje review-66bce3edadb42216): concedida. La lente de resiliencia queda admitida; la de fiabilidad y el refutador fallan con «Fable 5.2 requires usage credits», reintento único fallido. Queda pendiente. Usuario: «Sigue con F3 y deja la revisión pendiente».
+- **L10** T4 hecho. Columnas nuevas `div_pais`, `ret_origen` y `ret_es`, y `side = gasto` (cantidad 0, importe en `price`). Convenios verificados en el BOE: US 15 %, DE 15 %, FR 15 %, GB 10 %, NL 15 % y CH 15 %. Irlanda queda sin tipo. Supuesto: el tipo medio usa la cuota íntegra del ahorro, cuando el art. 80.2 dice cuota líquida. La exportación CSV gana 3 columnas, y la cabecera antigua se sigue reconociendo.

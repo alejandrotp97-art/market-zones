@@ -34,9 +34,23 @@ SUPUESTOS (marcados como tales en la salida, en `supuestos`):
 6. La homogeneidad es la del ISIN: el mismo emisor con otro ISIN no cuenta.
 7. La ventana se cuenta por meses de fecha a fecha, con los dos extremos
    dentro; si el día no existe en el mes de destino, el último del mes.
+8. Art. 80.2 (`dividendos.py`): el tipo medio efectivo es cuota LÍQUIDA entre
+   base liquidable. El panel no modela las deducciones que separan la íntegra
+   de la líquida del ahorro, así que usa la íntegra de esta cartera.
+9. Art. 80.1 b): «la parte de base liquidable gravada en el extranjero» se
+   aproxima por el bruto del dividendo extranjero; si las compensaciones bajan
+   la base por debajo, la deducción total se limita a la cuota.
+10. Gastos deducibles (art. 26.1 a): solo administración y depósito. La
+    comisión de gestión discrecional de carteras no es deducible y no se
+    apunta como gasto.
+
+Rendimientos (R10): bruto de dividendos menos gastos deducibles, en el cajón
+de rendimientos de su año. Las retenciones van aparte: la española es pago a
+cuenta; la de origen alimenta la deducción por doble imposición (R11).
 """
 from __future__ import annotations
 
+from . import dividendos as _dividendos
 from .normativa import PARAMETROS, cuota_ahorro
 
 CAJONES = ("rendimientos", "ganancias")
@@ -54,7 +68,15 @@ SUPUESTOS = (
     "Valores homogéneos son los del mismo ISIN: el mismo emisor con otro ISIN no cuenta.",
     "La ventana de la pérdida diferida se cuenta por meses de fecha a fecha, con los "
     "dos extremos dentro; si el día no existe en el mes, cuenta el último.",
+    "El tipo medio efectivo del ahorro usa la cuota íntegra de esta cartera: el panel "
+    "no modela las deducciones que la convierten en cuota líquida.",
+    "La parte de base gravada en el extranjero se aproxima por el bruto del dividendo; "
+    "la deducción por doble imposición nunca supera la cuota.",
+    "Solo se deducen los gastos de administración y depósito; la gestión discrecional "
+    "de carteras no es deducible.",
 )
+ETIQUETA_RESULTADO = ("estimación: solo la parte del ahorro; la declaración real incluye "
+                      "el resto de rentas")
 _EPS = 1e-9
 
 
@@ -77,15 +99,30 @@ def _cajon(h):
     return "ganancias" if h["tipo"] == "transmision" else "rendimientos"
 
 
+def _valor_gasto(h):
+    imp = h.get("importe")
+    return None if imp is None else -imp
+
+
 def saldos_del_ano(hechos, ano):
     """Los dos cajones de un año, con lo que no se pudo valorar contado aparte."""
-    out = {c: {"positivos": 0.0, "negativos": 0.0, "n": 0, "sin_valor": 0}
-           for c in CAJONES}
+    out = {c: {"positivos": 0.0, "negativos": 0.0, "gastos": 0.0, "n": 0,
+               "n_gastos": 0, "sin_valor": 0} for c in CAJONES}
     retenciones = 0.0
     for h in hechos:
         if h.get("ano") != ano:
             continue
         b = out[_cajon(h)]
+        if h["tipo"] == "gasto":
+            # Un gasto deducible no es un rendimiento negativo de ningún valor:
+            # va a su propia línea, que es como la pide la declaración.
+            b["n_gastos"] += 1
+            v = _valor_gasto(h)
+            if v is None:
+                b["sin_valor"] += 1
+            else:
+                b["gastos"] += v
+            continue
         b["n"] += 1
         v = _valor(h)
         if v is None:
@@ -97,10 +134,10 @@ def saldos_del_ano(hechos, ano):
         propio = v - integ
         b["positivos" if propio >= 0 else "negativos"] += propio
         b["negativos"] += integ
-        if h["tipo"] != "transmision":
+        if h["tipo"] == "dividendo":
             retenciones += h.get("retencion") or 0.0
     for b in out.values():
-        b["saldo"] = b["positivos"] + b["negativos"]
+        b["saldo"] = b["positivos"] + b["negativos"] + b["gastos"]
     out["retenciones"] = retenciones
     return out
 
@@ -205,6 +242,7 @@ def ejercicio(hechos, ano, saldos=(), hoy=None):
                        if h.get("ano") == ano and h.get("homogeneidad") == "sin confirmar"})
     out = _salida(ano, actual, vivos, sin_ano, sin_fecha, incompletos_previos)
     out["homogeneidad_sin_confirmar"] = sin_isin
+    _con_dividendos(out, hechos, ano)
     out["diferidas"] = diferidas(hechos, ano, hoy)
     if out["diferidas"]["provisionales"]:
         out["avisos"].append("Hay pérdidas de este ejercicio con la ventana de valores "
@@ -217,6 +255,43 @@ def ejercicio(hechos, ano, saldos=(), hoy=None):
         out["avisos"].append("Homogeneidad sin confirmar en " + ", ".join(sin_isin)
                              + ": sin ISIN, cada símbolo lleva su propia cola FIFO.")
     return out
+
+
+def _con_dividendos(out, hechos, ano):
+    """Añade a `out` el bloque de dividendos (R10, R11) y lo que cambia la cuota.
+
+    La deducción por doble imposición y el resultado dependen de la cuota, que
+    es estimada; van bajo `estimacion`. Lo pagado en origen, los límites del
+    convenio y lo retenido en España salen del libro.
+    """
+    est = out["estimacion"]
+    cuota = est["cuota"]["total"] if est["cuota"] else None
+    d = _dividendos.del_ano(hechos, ano, cuota, est["base_liquidable"]["total"])
+    out["dividendos"] = d
+    ddi = d["doble_imposicion"]["deduccion"]
+    tras = None if (cuota is None or ddi is None) else _r(max(0.0, cuota - ddi))
+    ret = d["retenciones_es"]["importe"]
+    est["deduccion_doble_imposicion"] = ddi
+    est["cuota_tras_deduccion"] = tras
+    est["retenciones_a_cuenta"] = ret
+    est["resultado_ahorro"] = None if (tras is None or ret is None) else _r(tras - ret)
+    est["resultado_etiqueta"] = ETIQUETA_RESULTADO
+    est["resultado_why"] = (
+        None if est["resultado_ahorro"] is not None else
+        "sin cuota estimada" if cuota is None else
+        "sin deducción por doble imposición calculable" if ddi is None else
+        "hay dividendos con la retención sin desglosar: no se sabe cuánto es español")
+    n_sin = max(d["retenciones_es"]["sin_desglose"], d["doble_imposicion"]["sin_desglose"])
+    if n_sin:
+        out["avisos"].append(
+            f"{n_sin} dividendo(s) con la retención total sin desglosar entre origen y "
+            "España: no entran en la deducción por doble imposición ni en las retenciones "
+            "españolas. El bruto sí integra la base.")
+    sin_verificar = [p["pais"] for p in d["doble_imposicion"]["paises"]
+                     if _dividendos.SIN_VERIFICAR in p["marcas"]]
+    if sin_verificar:
+        out["avisos"].append("Tipo de convenio pendiente de verificar en "
+                             + ", ".join(sin_verificar) + ".")
 
 
 def _salida(ano, a, vivos, sin_ano, sin_fecha, incompletos_previos):
@@ -269,6 +344,9 @@ def _salida(ano, a, vivos, sin_ano, sin_fecha, incompletos_previos):
             "rendimientos": {"saldo": _r(cj["rendimientos"]["saldo"]),
                              "positivos": _r(cj["rendimientos"]["positivos"]),
                              "negativos": _r(cj["rendimientos"]["negativos"]),
+                             # En positivo: lo que resta del cajón (art. 26.1 a).
+                             "gastos_deducibles": _r(-cj["rendimientos"]["gastos"]),
+                             "n_gastos": cj["rendimientos"]["n_gastos"],
                              "n": cj["rendimientos"]["n"],
                              "sin_valor": cj["rendimientos"]["sin_valor"]},
             "ganancias": {"saldo": _r(cj["ganancias"]["saldo"]),

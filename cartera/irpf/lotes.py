@@ -5,7 +5,11 @@ Un hecho fiscal es lo que la declaración pide, una fila por cosa ocurrida:
     transmision   cuántos títulos salieron, qué lotes se gastaron (con su
                   fecha y su coste de adquisición), el importe de la
                   transmisión neto de comisión y el resultado.
-    dividendo     el bruto, la retención y el rendimiento que integra la base.
+    dividendo     el bruto, la retención y el rendimiento que integra la base;
+                  desde F3 también el país y la retención en origen y la
+                  española por separado (ver `_desglose`).
+    gasto         gasto deducible de administración y depósito (art. 26.1 a),
+                  que resta del cajón de rendimientos de su año.
 
 Por qué existe aparte de `positions.compute()`: aquella agrupa los lotes por
 TICKER, que es como se lee una cartera, y la ley los agrupa por VALORES
@@ -128,6 +132,36 @@ def _ano(fecha):
         return None
 
 
+def _num_o_none(x):
+    try:
+        return None if x is None or x == "" else float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def _desglose(m, fee, rate):
+    """`(país, ret_origen EUR, ret_es EUR, why)` de un dividendo.
+
+    Lo apuntado antes de F3 solo tiene `fee`, la retención TOTAL: no se sabe
+    qué parte cobró el país de origen y qué parte España, y repartirla sería
+    inventar el dato que decide la deducción del art. 80. Queda None con su
+    `why`. La única excepción es un dividendo español (país ES): ahí no hay
+    impuesto extranjero, así que toda la retención es española.
+    """
+    pais = (str(m.get("div_pais") or "").strip().upper()) or None
+    ro, re_ = _num_o_none(m.get("ret_origen")), _num_o_none(m.get("ret_es"))
+    if ro is None and re_ is None and pais == "ES":
+        ro, re_ = 0.0, fee
+    why = None
+    if ro is None and re_ is None:
+        why = "retención total sin desglosar entre origen y España"
+    elif ro is None:
+        why = "falta la retención en origen"
+    elif re_ is None:
+        why = "falta la retención española"
+    return (pais, None if ro is None else ro * rate, None if re_ is None else re_ * rate, why)
+
+
 def hechos_fiscales(movs, market) -> list[dict]:
     """Recorre el libro en orden y devuelve los hechos fiscales, en ese orden.
 
@@ -155,22 +189,38 @@ def hechos_fiscales(movs, market) -> list[dict]:
         base = {"fecha": fecha or None, "ano": _ano(fecha), "clave": clave,
                 "ticker": t, "homogeneidad": homog, "id_movimiento": m["id"]}
 
+        if m["side"] == "gasto":
+            # Convenio del libro: cantidad 0 y el importe en `price`, en la
+            # divisa del valor. Con cantidad 0 ningún cálculo de títulos (las
+            # alertas, los pesos por país) lo puede leer como una venta.
+            hechos.append({**base, "tipo": "gasto", "homogeneidad": None,
+                           "importe": None if rate is None else px * rate,
+                           "nota": m.get("note") or None,
+                           "why": None if rate is not None else
+                           "sin tipo de cambio en la fecha del gasto"})
+            continue
+
         if m["side"] == "div":
-            # En un dividendo `fee` es la retención (ver positions.py). Es un
-            # pago a cuenta, no un gasto deducible: el rendimiento que integra
-            # la base es el BRUTO. Los gastos deducibles (art. 26.1.a) llegan
-            # en F3; hasta entonces son cero, y se dice.
+            # En un dividendo `fee` es la retención TOTAL (ver positions.py).
+            # Es un pago a cuenta, no un gasto deducible: el rendimiento que
+            # integra la base es el BRUTO. Los gastos deducibles (art. 26.1.a)
+            # son hechos `gasto` aparte; `gastos` se queda en 0 por forma.
             if rate is None:
+                pais = (str(m.get("div_pais") or "").strip().upper()) or None
                 hechos.append({**base, "tipo": "dividendo", "bruto": None,
                                "retencion": None, "gastos": 0.0,
-                               "rendimiento": None, "cobrado": None,
+                               "rendimiento": None, "cobrado": None, "pais": pais,
+                               "ret_origen": None, "ret_es": None,
+                               "why_desglose": None,
                                "why": "sin tipo de cambio en la fecha del cobro"})
             else:
                 bruto, ret = q * px * rate, fee * rate
+                pais, ro, re_, why_d = _desglose(m, fee, rate)
                 hechos.append({**base, "tipo": "dividendo", "bruto": bruto,
                                "retencion": ret, "gastos": 0.0,
                                "rendimiento": bruto, "cobrado": bruto - ret,
-                               "why": None})
+                               "pais": pais, "ret_origen": ro, "ret_es": re_,
+                               "why_desglose": why_d, "why": None})
             continue
 
         cola = colas.setdefault(clave, [])
@@ -273,7 +323,7 @@ def publicar(h: dict) -> dict:
 
     out = {k: v for k, v in h.items() if k != "lotes"}
     for k in ("coste", "importe", "resultado", "computable", "bruto", "retencion",
-              "gastos", "rendimiento", "cobrado"):
+              "gastos", "rendimiento", "cobrado", "ret_origen", "ret_es"):
         if k in out:
             out[k] = r(out[k])
     for k in ("qty", "sobrevendido"):

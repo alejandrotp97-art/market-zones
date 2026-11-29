@@ -34,7 +34,7 @@
 
   const KINDCOL = { ETF: "#4a90d9", ETC: "#b0873f", Fondo: "#8a63d2", "Acción": "#3fae6b", "Índice": "#d99a2b", Cripto: "#e0952b", Divisa: "#7c828e", Futuro: "#7c828e" };
   const kbadge = (k) => k ? `<span class="kbadge" style="background:${KINDCOL[k] || "#7c828e"}">${esc(k)}</span>` : "";
-  const SIDE_ES = { buy: "Compra", sell: "Venta", div: "Dividendo" };
+  const SIDE_ES = { buy: "Compra", sell: "Venta", div: "Dividendo", gasto: "Gasto" };
   const assetCell = (ticker, name, kind) => name
     ? `<span class="a-name">${esc(name)}</span> ${kbadge(kind)}<div class="a-sym">${esc(ticker)}</div>`
     : `<span class="a-name a-mono">${esc(ticker)}</span> ${kbadge(kind)}`;
@@ -50,7 +50,7 @@
     $("mov-body").innerHTML = movs.map((m) => `
       <tr>
         <td>${m.date ? esc(m.date) : "—"}</td><td>${assetCell(m.ticker, m.name, m.kind)}</td>
-        <td><span class="side ${esc(m.side)}">${esc(SIDE_ES[m.side] || "Compra")}</span></td>
+        <td><span class="side ${esc(m.side)}">${esc(SIDE_ES[m.side] || m.side)}</span></td>
         <td class="num">${qty(m.quantity)}</td><td class="num">${money(m.price, 4)}</td>
         <td class="num">${money(m.fee)}</td><td class="note">${esc(m.note || "")}</td>
         <td class="num"><button class="edit" data-id="${esc(m.id)}" title="corregir en la cartera">✎</button></td>

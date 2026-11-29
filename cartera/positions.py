@@ -111,6 +111,12 @@ def compute(movs, market) -> list[dict]:
     # fecha sin parsear se convertía en el más antiguo de la posición y le
     # reseteaba el coste medio en silencio.
     for m in sorted(movs, key=lambda r: (r["date"] or FAR_FUTURE, r["id"])):
+        # Un gasto de custodia o administración (fase F3) no es de la posición:
+        # ni títulos, ni coste, ni comisión de una operación. Vive solo en el
+        # ejercicio fiscal (`cartera.irpf`). Se salta ANTES de crear la fila
+        # para que un gasto apuntado en un valor sin títulos no invente una.
+        if m["side"] == "gasto":
+            continue
         t = m["ticker"]; cu = ccy[t]
         p = agg.setdefault(t, {"ticker": t, "qty": 0.0, "cost_n": 0.0, "cost_e": 0.0,
                                "realized": 0.0, "name": "", "kind": "", "ccy": cu,

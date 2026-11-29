@@ -43,11 +43,14 @@ SQLite local (`cartera.db`, permisos 0600, re-aplicados en cada conexión).
 | `ticker` | TEXT | símbolo de Yahoo, en mayúsculas |
 | `name` | TEXT | nombre comercial, para fondos con símbolo opaco |
 | `kind` | TEXT | ETF / Fondo / Acción / ETC / … |
-| `side` | TEXT | **`buy` · `sell` · `div`** |
+| `side` | TEXT | **`buy` · `sell` · `div` · `gasto`** |
 | `quantity` | REAL | siempre positiva; el signo vive en `side` |
 | `price` | REAL | **en la divisa NATIVA del instrumento** |
-| `fee` | REAL | comisión; en un `div`, es la **retención** |
+| `fee` | REAL | comisión; en un `div`, es la **retención total**; en un `gasto`, 0 |
 | `note` | TEXT | |
+| `div_pais` | TEXT | solo `div`: país de origen, ISO 3166-1 alfa-2 (`US`, `DE`…). NULL = no se sabe |
+| `ret_origen` | REAL | solo `div`: retención en el país de origen, divisa nativa. NULL = no se sabe |
+| `ret_es` | REAL | solo `div`: retención española, divisa nativa. NULL = no se sabe |
 | `created` | TEXT | |
 
 ### `instrument_meta` — decisiones sobre el INSTRUMENTO
@@ -92,6 +95,20 @@ reescribe la fila `migracion`; editar esa fila desde el ejercicio la pasa a
 | `buy` | sube | sube | `invested` |
 | `sell` | baja | baja | `realized` **y** `realized_fifo` |
 | `div` | — | — | `income`, columna propia |
+| `gasto` | — | — | solo el ejercicio fiscal: resta del cajón de rendimientos |
+
+**Desglose del dividendo (F3).** Las tres columnas llegaron con una migración
+solo aditiva: lo apuntado antes queda en NULL, y ahí `fee` sigue siendo la
+retención total sin desglosar; el ejercicio no la reparte (`why_desglose`).
+Con desglose, `fee` es la suma de las dos: el alta y la edición la calculan si
+no llega, y rechazan las tres si no cuadran. Un dividendo con país `ES` y sin
+desglose es todo retención española.
+
+**El gasto deducible** (art. 26.1 a): administración y depósito de valores. Se
+guarda con `quantity = 0` y el importe en `price`, en la divisa del valor; así
+ningún cálculo de títulos (las alertas, los pesos por país) lo lee como una
+venta. La comisión de gestión discrecional de carteras **no** es deducible y no
+se apunta como gasto.
 
 Un dividendo metido en el coste bajaría el precio medio (convención fiscal de
 otro país); metido en el realizado se mezclaría con plusvalías, que tributan por
@@ -113,6 +130,7 @@ cartera/fiscal.py                · simulador de venta: FIFO, tramos, compensaci
 cartera/irpf/normativa.py        · escalas del ahorro por ejercicio y parámetros, con su fuente del BOE
 cartera/irpf/lotes.py            · el FIFO FISCAL: colas por ISIN -> hechos fiscales
 cartera/irpf/ejercicio.py        · ejercicio: dos cajones, compensación del 25 %, arrastre a 4 años
+cartera/irpf/dividendos.py       · retención española aparte y deducción por doble imposición (art. 80), con la tabla de convenios
 cartera/exposure.py              · divisa por cotización y por transparencia
 cartera/splits.py                · detección y ajuste de splits
 dashboard.py                     · Flask: rutas, cachés, límite de tasa, CSRF, SQLite, adaptadores Yahoo
@@ -164,7 +182,7 @@ diferencia de `realized_fifo`.
 | GET | `/api/cartera/aportaciones` | calendario mensual de flujos |
 | POST | `/api/cartera/plan` | objetivo propio: capital, mensual, horizonte |
 | GET | `/api/cartera/simular-venta` | «si vendo X»: FIFO exacto + impuesto estimado |
-| GET | `/api/cartera/irpf/ejercicio` | ejercicio fiscal `?ano=AAAA` (por defecto el actual; 400 si ilegible): cajones exactos, compensación, arrastre, base y cuota estimadas |
+| GET | `/api/cartera/irpf/ejercicio` | ejercicio fiscal `?ano=AAAA` (por defecto el actual; 400 si ilegible): cajones exactos (con `gastos_deducibles`), compensación, arrastre, base y cuota estimadas; `dividendos` (retenciones españolas, deducción por doble imposición por país) y, en `estimacion`, `cuota_tras_deduccion`, `retenciones_a_cuenta` y `resultado_ahorro` |
 | POST | `/api/cartera/irpf/saldos` | alta (`{ano_origen, cajon, importe, nota}`), cambio (`+id`) o baja (`{id, delete: true}`; 404 si el id no existe) de un saldo pendiente |
 | GET | `/api/cartera/divisa` | exposición por divisa, dos lecturas |
 | GET/POST | `/api/cartera/splits` | splits pendientes; aplicar o marcar resuelto |
@@ -497,6 +515,12 @@ distintas como para cinco fondos del mismo índice.
   no cotizado; `<ISIN>.<MIC>` es una línea de bolsa, así que no puede ser un
   fondo no cotizado.
 - **Reimportar el mismo fichero no duplica**: se detectan repetidos y se dicen.
+- **El desglose del dividendo va en tres columnas AL FINAL** (`pais_div`,
+  `ret_origen`, `ret_es`): un export de antes, de ocho columnas, se sigue
+  reconociendo como propio. Al importar solo cuentan en las filas de
+  dividendo; un CSV sin ellas entra exactamente igual que antes. Sinónimos
+  estrechos a propósito: una columna «Retención» suelta es la total y va a
+  `comision`.
 
 ### 6.7 Splits
 
@@ -543,7 +567,21 @@ Reglas y fuentes en `docs/PLAN_FISCALIDAD.md` (R2–R5 y R7).
   ganancias nunca se difieren. El aviso de «si vendo X» usa la misma ventana
   (`irpf.lotes.ventana`).
 - **El dividendo integra la base por su BRUTO.** La retención es un pago a
-  cuenta, no un gasto.
+  cuenta, no un gasto. El cajón de rendimientos es el bruto **menos los gastos
+  de administración y depósito** (`side = gasto`) de ese mismo año.
+- **Dos retenciones que no se suman (R11, art. 80).** La española es pago a
+  cuenta (`retenciones_a_cuenta`). La de origen da derecho a la deducción por
+  doble imposición, por país: la menor entre lo pagado fuera (limitado al tipo
+  del convenio × bruto) y el tipo medio efectivo del ahorro × bruto. El tipo
+  medio es cuota ÷ base × 100 **con dos decimales** (art. 80.2), y la deducción
+  total nunca deja la cuota en negativo. Lo retenido por encima del convenio
+  sale como «recuperable en origen, no deducible aquí». La tabla de convenios
+  (`irpf/dividendos.py`, `CONVENIOS`) lleva el artículo y el BOE de cada tipo;
+  una entrada sin leer en el BOE va `verificado: False` y la pantalla la marca
+  «pendiente de verificar». Un país sin entrada se limita solo por el tipo
+  medio y sale «sin tipo de convenio». Un dividendo sin desglose no entra ni
+  en la deducción ni en las retenciones españolas, y deja `resultado_ahorro`
+  en null con su motivo. Desde 2015 no hay exención de 1.500 € en dividendos.
 - **Lo exacto y lo estimado, separados**: los cajones salen del libro; la base
   liquidable y la cuota van bajo `estimacion`, etiquetadas.
 - **`null` no es cero.** Un hecho sin cambio en euros, o sin fecha, deja el
@@ -622,6 +660,8 @@ Ordenados por lo que aportarían a quien tiene dinero dentro.
 | `tests/test_positions_domain.py` | 27 | la aritmética del dinero, sin Flask ni red |
 | `tests/test_cartera.py` | 26 | contabilidad y vocabulario |
 | `tests/test_cartera_dividendos_edicion.py` | 22 | dividendos, corrección, zonas, divisa |
+| `tests/test_irpf_dividendos.py` | 17 | desglose del dividendo, gasto deducible, tipo medio, art. 80 |
+| `tests/test_irpf_dividendos_api.py` | 12 | migración aditiva, alta, edición, CSV y bloque del ejercicio |
 | `tests/test_cartera_backup.py` | 18 | copia, verificación, rotación |
 | `tests/test_geo.py` | 18 | transparencia por país |
 | `tests/test_instrument_name.py` | 16 | identidad del instrumento |

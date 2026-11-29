@@ -63,7 +63,7 @@ from cartera.irpf.lotes import hechos_fiscales as _hechos_fiscales
 from cartera.irpf.lotes import publicar as _hecho_publico
 from cartera.lookthrough import sector_exposure as _sector_exposure
 from cartera.lookthrough import xray as _xray
-from cartera.parsing import CARTERA_EXPORT_COLS, COLSYN
+from cartera.parsing import CARTERA_EXPORT_COLS, CARTERA_EXPORT_COLS_V1, COLSYN
 from cartera.parsing import csv_num as _csv_num
 from cartera.parsing import csv_text as _csv_text
 from cartera.parsing import csv_text_read as _csv_text_read
@@ -74,6 +74,7 @@ from cartera.parsing import mov_key as _mov_key
 from cartera.parsing import name_from_meta as _name_from_meta
 from cartera.parsing import norm_col as _norm_col
 from cartera.parsing import norm_date as _norm_date
+from cartera.parsing import norm_pais as _norm_pais
 from cartera.parsing import norm_side as _norm_side
 from cartera.parsing import num as _num
 from cartera.parsing import side_es as _side_es
@@ -1047,6 +1048,15 @@ def _cartera_conn():
         c.execute("ALTER TABLE movements ADD COLUMN source_id TEXT")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS movements_source_id "
               "ON movements(source_id)")
+    # Desglose del dividendo (fase F3 de docs/PLAN_FISCALIDAD.md): país de
+    # origen (ISO alfa-2), retención en origen y retención española, en la
+    # divisa del valor. Migración SOLO ADITIVA: lo ya apuntado queda en NULL y
+    # no se reescribe ninguna fila, así que no hace falta copia de seguridad
+    # (la copia protege de una reescritura; añadir una columna NULL no pierde
+    # nada). En lo viejo `fee` sigue siendo la retención total sin desglosar.
+    for col, tipo in (("div_pais", "TEXT"), ("ret_origen", "REAL"), ("ret_es", "REAL")):
+        if col not in have:
+            c.execute(f"ALTER TABLE movements ADD COLUMN {col} {tipo}")
     # El TER no lo publica el endpoint de cotizaciones que usa este panel, y no
     # se inventa: lo escribe quien tiene el folleto delante. Tabla aparte y no
     # una columna en `movements` porque es una propiedad del INSTRUMENTO, no de
@@ -1971,7 +1981,8 @@ def _parse_upload(filename: str, data: bytes):
     # un extracto del banco —CSV o XLSX, que caen los dos aquí— ese apóstrofo
     # es del banco y quitarlo borra un carácter real. Va ANTES del `.strip()`:
     # al revés, una nota que sea sólo un tabulador vuelve como apóstrofo.
-    _des = _csv_text_read if list(df.columns) == CARTERA_EXPORT_COLS else str
+    _des = (_csv_text_read if list(df.columns) in (CARTERA_EXPORT_COLS, CARTERA_EXPORT_COLS_V1)
+            else str)
     rows, errors = [], []
     # Each distinct LOOKUP —an ISIN, a free-text name with a space, or a
     # Morningstar `0P…` identifier— costs one outbound Yahoo search, so a crafted
@@ -2008,11 +2019,20 @@ def _parse_upload(filename: str, data: bytes):
             qty = abs(qty) if qty is not None else None
             date = _norm_date(row[cols["date"]]) if "date" in cols else ""
             note = (_des(str(row[cols["note"]])).strip() if "note" in cols and pd.notna(row[cols["note"]]) else "")
+            if side == "gasto":
+                qty, fee = 0.0, 0.0            # convenio del gasto: importe en «precio»
             if qty is None or price is None:
                 errors.append(f"fila {int(i) + 2}: falta cantidad o precio")
                 continue
+            # Las columnas del desglose solo cuentan en un dividendo; en el
+            # resto de filas se ignoran, así que un CSV de antes entra igual.
+            extra = {k: row[cols[k]] for k in ("div_pais", "ret_origen", "ret_es") if k in cols}
+            if "fee" in cols and _num(row[cols["fee"]]) is not None:
+                extra["fee"] = fee
+            desg, fee = _desglose_dividendo(extra, side, fee)
             rows.append({"date": date, "ticker": tk, "side": side, "quantity": qty,
-                         "price": price, "fee": fee, "note": note, "name": nm, "kind": kind})
+                         "price": price, "fee": fee, "note": note, "name": nm, "kind": kind,
+                         **desg})
         except Exception as e:
             errors.append(f"fila {int(i) + 2}: {e}")
     if truncated:
@@ -2064,7 +2084,8 @@ def _positions(movs):
 
 def _cartera_payload():
     with _cartera_conn() as c:
-        cur = c.execute("SELECT id,date,ticker,name,kind,side,quantity,price,fee,note FROM movements ORDER BY date DESC, id DESC")
+        cur = c.execute("SELECT id,date,ticker,name,kind,side,quantity,price,fee,note,"
+                        "div_pais,ret_origen,ret_es FROM movements ORDER BY date DESC, id DESC")
         cols = [d[0] for d in cur.description]
         movs = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
     # Normalise on READ as well as on write: rows stored before the classifier
@@ -2181,6 +2202,42 @@ def api_cartera_get():
     return _json_response(_cartera_payload(), max_age=0)
 
 
+def _desglose_dividendo(d, side, fee, cur=None):
+    """`(desglose, fee)` de un movimiento: país y las dos retenciones (F3).
+
+    `d` es lo que llega (cuerpo JSON o fila del CSV) y `cur` lo guardado, en
+    una edición. Fuera de un dividendo el desglose no significa nada y se
+    guarda NULL. En un dividendo `fee` sigue siendo la retención TOTAL, porque
+    de ella sale lo cobrado en la vista de cartera: si llega el desglose y no
+    la total, la total es su suma; si llegan las tres y no cuadran, es un error
+    (guardar las dos versiones dejaría al libro sin saber cuál creer).
+    Lanza ValueError con el texto para la persona.
+    """
+    campos = ("div_pais", "ret_origen", "ret_es")
+    if side != "div":
+        return dict.fromkeys(campos), fee
+    val = {k: (cur or {}).get(k) for k in campos}
+    if "div_pais" in d:
+        val["div_pais"] = _norm_pais(d["div_pais"])
+    for k, nombre in (("ret_origen", "retención en origen"), ("ret_es", "retención española")):
+        if k not in d:
+            continue
+        if d[k] is None or str(d[k]).strip() in ("", "nan"):
+            val[k] = None
+            continue
+        v = _num(d[k])
+        if v is None or v < 0:
+            raise ValueError(f"«{nombre}» no es un importe válido")
+        val[k] = v
+    partes = [val[k] for k in ("ret_origen", "ret_es") if val[k] is not None]
+    fee_dado = "fee" in d and d["fee"] is not None and str(d["fee"]).strip() != ""
+    if partes and not fee_dado and any(k in d for k in ("ret_origen", "ret_es")):
+        fee = sum(partes)
+    elif len(partes) == 2 and abs(float(fee or 0.0) - sum(partes)) > 0.005:
+        raise ValueError("la retención total no cuadra con el desglose (origen + España)")
+    return val, fee
+
+
 @app.route("/api/cartera", methods=["POST"])
 def api_cartera_add():
     d = request.get_json(force=True, silent=True) or {}
@@ -2194,8 +2251,20 @@ def api_cartera_add():
     # único que la aritmética de posiciones lee.
     if side == "div" and qty is None:
         qty = 1.0
+    fee = _num(d.get("fee")) or 0.0
+    # Un gasto de custodia o administración (art. 26.1 a) es un IMPORTE, como
+    # el dividendo, pero se guarda con cantidad 0: así ningún cálculo de
+    # títulos —aquí o en las alertas— puede leerlo como una venta.
+    if side == "gasto":
+        qty, fee = 0.0, 0.0
+        if price is None or price <= 0:
+            return jsonify({"error": "el gasto necesita un importe positivo"}), 400
     if not raw or qty is None or price is None:
         return jsonify({"error": "instrumento, cantidad y precio son obligatorios"}), 400
+    try:
+        desg, fee = _desglose_dividendo(d, side, fee)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     name = str(d.get("name", "")).strip()
     kind = str(d.get("kind", "")).strip()
     tk = raw.upper()
@@ -2205,9 +2274,11 @@ def api_cartera_add():
             tk, kind, name = sym, (kind or kd), (name or rn)
     kind = _instrument_kind(tk, kind)                     # the symbol decides the type
     with _cartera_conn() as c:
-        c.execute("INSERT INTO movements(date,ticker,name,kind,side,quantity,price,fee,note) VALUES(?,?,?,?,?,?,?,?,?)",
+        c.execute("INSERT INTO movements(date,ticker,name,kind,side,quantity,price,fee,note,"
+                  "div_pais,ret_origen,ret_es) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                   (_norm_date(d.get("date")) if d.get("date") else "", tk, name, kind, side, abs(qty), price,
-                   _num(d.get("fee")) or 0.0, str(d.get("note", "")).strip()))
+                   fee, str(d.get("note", "")).strip(),
+                   desg["div_pais"], desg["ret_origen"], desg["ret_es"]))
     _seed_geo_async(_geo_unknown([tk]))
     return jsonify(_cartera_payload())
 
@@ -2248,9 +2319,12 @@ def api_cartera_upload():
                 continue
             fresh.append(r)
         if fresh:
-            c.executemany("INSERT INTO movements(date,ticker,name,kind,side,quantity,price,fee,note) VALUES(?,?,?,?,?,?,?,?,?)",
+            c.executemany("INSERT INTO movements(date,ticker,name,kind,side,quantity,price,fee,note,"
+                          "div_pais,ret_origen,ret_es) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                           [(r["date"], r["ticker"], r.get("name", ""), r.get("kind", ""), r["side"],
-                            r["quantity"], r["price"], r["fee"], r["note"]) for r in fresh])
+                            r["quantity"], r["price"], r["fee"], r["note"],
+                            r.get("div_pais"), r.get("ret_origen"), r.get("ret_es"))
+                           for r in fresh])
     _seed_geo_async(_geo_unknown(r["ticker"] for r in fresh))
     p = _cartera_payload()
     p["import"] = {"added": len(fresh), "detected": detected,
@@ -2399,12 +2473,12 @@ def api_cartera_export():
     a statement, and a statement runs forward in time.
     """
     with _cartera_conn() as c:
-        rows = c.execute("SELECT date,ticker,name,side,quantity,price,fee,note "
-                         "FROM movements ORDER BY date, id").fetchall()
+        rows = c.execute("SELECT date,ticker,name,side,quantity,price,fee,note,"
+                         "div_pais,ret_origen,ret_es FROM movements ORDER BY date, id").fetchall()
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(CARTERA_EXPORT_COLS)
-    for date, ticker, name, side, qty, price, fee, note in rows:
+    for date, ticker, name, side, qty, price, fee, note, pais, r_or, r_es in rows:
         # The words, not the codes: "compra"/"venta"/"dividendo" survive a human
         # opening the file in Excel and re-saving it, and `_norm_side` reads them
         # as whole words. A bare "c"/"v"/"d" is one careless edit away from
@@ -2413,7 +2487,7 @@ def api_cartera_export():
         # FÓRMULA para Excel, y el importador le quita el escape al volver.
         w.writerow([date or "", ticker or "", _csv_text(name or ""), _side_es(side),
                     _csv_num(qty), _csv_num(price), _csv_num(fee),
-                    _csv_text(note or "")])
+                    _csv_text(note or ""), pais or "", _csv_num(r_or), _csv_num(r_es)])
     # utf-8-sig: without the BOM Excel reads a UTF-8 CSV as latin-1 and turns
     # every accented name into mojibake. The importer already opens with
     # `encoding="utf-8-sig"`, so the BOM costs the round trip nothing.
@@ -2774,7 +2848,7 @@ def api_cartera_zonas():
         rows = c.execute("SELECT ticker, side, quantity FROM movements").fetchall()
     net: dict[str, float] = {}
     for tk, side, q in rows:
-        if not tk or side == "div":            # un dividendo no da ni quita títulos
+        if not tk or side in ("div", "gasto"):  # ni el dividendo ni el gasto mueven títulos
             continue
         net[tk] = net.get(tk, 0.0) + (q or 0.0) * (1 if side == "buy" else -1)
     open_tk = sorted(t for t, q in net.items() if q > 1e-9)
@@ -2978,11 +3052,12 @@ def api_cartera_edit(mid):
     """
     d = request.get_json(force=True, silent=True) or {}
     with _cartera_conn() as c:
-        row = c.execute("SELECT id,date,ticker,name,kind,side,quantity,price,fee,note "
-                        "FROM movements WHERE id=?", (mid,)).fetchone()
+        row = c.execute("SELECT id,date,ticker,name,kind,side,quantity,price,fee,note,"
+                        "div_pais,ret_origen,ret_es FROM movements WHERE id=?", (mid,)).fetchone()
         if row is None:
             return jsonify({"error": "ese movimiento ya no existe"}), 404
-        cols = ("id", "date", "ticker", "name", "kind", "side", "quantity", "price", "fee", "note")
+        cols = ("id", "date", "ticker", "name", "kind", "side", "quantity", "price", "fee", "note",
+                "div_pais", "ret_origen", "ret_es")
         cur = dict(zip(cols, row, strict=True))
 
         upd = {}
@@ -3022,6 +3097,22 @@ def api_cartera_edit(mid):
             elif name:
                 upd["name"] = name
             upd["kind"] = _instrument_kind(tk, kind or cur["kind"])
+
+        # El desglose del dividendo y el gasto (F3) se resuelven con el lado
+        # FINAL: cambiar un dividendo a venta borra su desglose, y un gasto se
+        # queda siempre con cantidad y comisión 0.
+        lado = upd.get("side", cur["side"])
+        if lado == "gasto":
+            upd["quantity"], upd["fee"] = 0.0, 0.0
+        if lado != cur["side"] or any(k in d for k in ("div_pais", "ret_origen", "ret_es")) \
+                or ("fee" in upd and lado == "div"):
+            try:
+                desg, fee = _desglose_dividendo(d, lado, upd.get("fee", cur["fee"]), cur)
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
+            upd.update(desg)
+            if lado == "div":
+                upd["fee"] = fee
 
         if not upd:
             return jsonify(_cartera_payload())
@@ -4095,7 +4186,9 @@ def _reconstruct_portfolio(benchmark: str = "SPY"):
     # necesita. Un reparto hace caer el precio sin que se haya perdido nada, y
     # sin contarlo el TWR restaría rentabilidad en cada cobro.
     divs = [m for m in movs if m["side"] == "div"]
-    movs = [m for m in movs if m["side"] != "div"]
+    # El gasto deducible (F3) tampoco es compraventa ni renta: no entra en esta
+    # curva. Su único efecto es fiscal, en el ejercicio.
+    movs = [m for m in movs if m["side"] not in ("div", "gasto")]
     empty = {"dates": [], "portfolio": [], "invested": [], "benchmark": None,
              "benchmark_ticker": benchmark, "base": BASE_CCY, "excluded": [],
              "covered": True, "proxied": []}

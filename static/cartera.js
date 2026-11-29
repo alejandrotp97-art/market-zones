@@ -890,6 +890,58 @@
   let IRPF_ANO = null;
   const CAJON_ES = { ganancias: "ganancias y pérdidas", rendimientos: "rendimientos" };
 
+  // Dividendos y doble imposición (F3). La retención española y la de origen
+  // van en filas distintas porque la declaración las trata por caminos
+  // distintos: la primera es pago a cuenta; la segunda, deducción del art. 80.
+  // Un importe que no se sabe sale «—» con su motivo, nunca un cero.
+  function divBlock(d) {
+    const dv = d.dividendos, est = d.estimacion, ex = d.exacto.rendimientos;
+    if (!dv) return "";
+    const ddi = dv.doble_imposicion, ret = dv.retenciones_es;
+    const fila = (k, v) => `<div class="vs-row"><span>${k}</span><b>${v}</b></div>`;
+    const conv = (p) => !p.convenio ? '<span class="mut small">sin tipo de convenio</span>'
+      : `${(p.convenio.tipo * 100).toFixed(0)} % <span class="mut small">${esc(p.convenio.fuente)}${
+          p.convenio.verificado ? "" : " · <b>pendiente de verificar</b>"}</span>`;
+    const paises = ddi.paises.map((p) => `<tr>
+      <td>${esc(p.pais || "sin país")}</td><td class="num">${eur(p.bruto)}</td>
+      <td class="num">${eur(p.pagado)}</td><td>${conv(p)}</td>
+      <td class="num">${p.limite_tipo_medio == null ? "—" : eur(p.limite_tipo_medio)}</td>
+      <td class="num"><b>${p.deduccion == null ? "—" : eur(p.deduccion)}</b></td>
+      <td class="num">${p.recuperable_en_origen ? `${eur(p.recuperable_en_origen)} <span class="mut small">recuperable en origen, no deducible aquí</span>` : "—"}</td></tr>`).join("");
+    const gastos = dv.gastos_deducibles.map((g) =>
+      `<p class="mut small">${esc(g.fecha || "—")} · ${esc(g.ticker)}: ${g.importe == null ? "—" : eur(g.importe)}${g.nota ? " · " + esc(g.nota) : ""}</p>`).join("");
+    return `
+      <div class="ex-h" style="margin-top:14px">Dividendos y doble imposición</div>
+      <div class="fi-two">
+        <div class="fi-block">
+          <div class="ex-h">Del libro · exacto</div>
+          ${fila("Dividendos, bruto", eur(ex.positivos))}
+          ${fila("Gastos de administración y depósito", "−" + eur(ex.gastos_deducibles))}
+          <div class="vs-row vs-tot"><span>Rendimiento neto</span><b>${signed(ex.saldo, " €")}</b></div>
+          ${fila("Retenciones españolas (pago a cuenta)", ret.importe == null
+            ? `— <span class="mut small">${ret.sin_desglose} sin desglosar</span>` : eur(ret.importe))}
+          ${gastos}
+        </div>
+        <div class="fi-block fi-est">
+          <div class="ex-h">Cuota · ${esc(est.etiqueta)}</div>
+          ${fila("Tipo medio efectivo del ahorro", ddi.tipo_medio == null ? "—" : ddi.tipo_medio.toFixed(2) + " %")}
+          ${fila("Deducción por doble imposición", ddi.deduccion == null ? "—" : "−" + eur(ddi.deduccion))}
+          ${ddi.limitada_a_cuota ? '<p class="mut small">Limitada a la cuota: nunca la deja en negativo.</p>' : ""}
+          ${fila("Cuota tras la deducción", est.cuota_tras_deduccion == null ? "—" : eur(est.cuota_tras_deduccion))}
+          ${fila("Retenciones a cuenta", est.retenciones_a_cuenta == null ? "—" : "−" + eur(est.retenciones_a_cuenta))}
+          <div class="vs-row vs-tot"><span>Resultado de la parte del ahorro</span>
+            <b>${est.resultado_ahorro == null ? "—" : signed(est.resultado_ahorro, " €")}</b></div>
+          <p class="mut small">${esc(est.resultado_etiqueta)}${est.resultado_why ? ` · sin calcular: ${esc(est.resultado_why)}` : ""}.
+            Positivo: a ingresar; negativo: a devolver.</p>
+        </div>
+      </div>
+      ${paises ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>País</th>
+        <th class="num">Bruto</th><th class="num">Pagado fuera</th><th>Convenio</th>
+        <th class="num">Límite tipo medio</th><th class="num">Deducción</th><th class="num">Exceso</th></tr></thead>
+        <tbody>${paises}</tbody></table></div>`
+        : `<p class="mut small">Ningún dividendo extranjero desglosado en ${d.ano}.</p>`}`;
+  }
+
   async function loadIrpf() {
     const host = $("irpf");
     if (!host) return;
@@ -933,7 +985,7 @@
       <div class="fi-two">
         <div class="fi-block">
           <div class="ex-h">Del libro · exacto</div>
-          ${fila("Rendimientos del capital (dividendos, bruto)", eur(ex.rendimientos.saldo))}
+          ${fila("Rendimientos del capital (bruto menos gastos deducibles)", eur(ex.rendimientos.saldo))}
           ${fila("Retenciones (pago a cuenta)", eur(ex.retenciones))}
           ${fila("Ganancias por transmisión", eur(ex.ganancias.ganancias))}
           ${fila("Pérdidas por transmisión", eur(ex.ganancias.perdidas))}
@@ -960,6 +1012,7 @@
         </div>
       </div>
       ${d.avisos.map((a) => `<p class="perf-note">⚠ ${esc(a)}</p>`).join("")}
+      ${divBlock(d)}
       <div class="ex-h" style="margin-top:14px">Saldos negativos pendientes · ${arr.anos} años</div>
       ${pend ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Origen</th><th>Cajón</th>
         <th class="num">Importe</th><th class="num">Queda</th><th>Caduca</th><th></th></tr></thead>
@@ -2050,15 +2103,23 @@
   // Un dividendo no tiene ni cantidad ni precio: tiene un IMPORTE y una
   // retención. Reusar las mismas casillas con las mismas etiquetas es como se
   // acaba apuntando un cobro de 45 € como una compra de 45 títulos.
+  // Un gasto de custodia es aún más corto: sólo un importe. Se guarda con
+  // cantidad 0 (el servidor la fuerza), así que esas casillas se apagan.
   function sideMode() {
-    const div = $("f-side").value === "div";
+    const side = $("f-side").value, div = side === "div", gasto = side === "gasto";
+    const importe = div || gasto;
     $("f-qty-lbl").textContent = div ? "Títulos (opcional)" : "Cantidad";
-    $("f-price-lbl").textContent = div ? "Importe" : "Precio";
-    $("f-fee-lbl").textContent = div ? "Retención" : "Comisión";
-    $("f-qty").required = !div;
-    $("f-qty").placeholder = div ? "déjalo vacío si sólo sabes el total" : "10";
-    $("f-price").placeholder = div ? "45.20" : "450.20";
-    $("f-ccy").hidden = div ? true : $("f-ccy").hidden;
+    $("f-price-lbl").textContent = importe ? "Importe" : "Precio";
+    $("f-fee-lbl").textContent = div ? "Retención total" : "Comisión";
+    $("f-qty").required = !importe;
+    $("f-qty").disabled = gasto;
+    $("f-fee").disabled = gasto;
+    $("f-qty").placeholder = div ? "déjalo vacío si sólo sabes el total" : gasto ? "—" : "10";
+    $("f-fee").placeholder = div ? "o el desglose de abajo" : "0";
+    $("f-price").placeholder = div ? "45.20" : gasto ? "12.00" : "450.20";
+    $("f-ccy").hidden = importe ? true : $("f-ccy").hidden;
+    document.querySelectorAll("#add-form .f-div").forEach((x) => (x.hidden = !div));
+    document.querySelectorAll("#add-form .f-gasto").forEach((x) => (x.hidden = !gasto));
   }
   $("f-side").addEventListener("change", sideMode);
 
@@ -2072,6 +2133,9 @@
     $("f-qty").value = m.quantity ?? "";
     $("f-price").value = m.price ?? "";
     $("f-fee").value = m.fee ?? "";
+    $("f-pais").value = m.div_pais || "";
+    $("f-ret-origen").value = m.ret_origen ?? "";
+    $("f-ret-es").value = m.ret_es ?? "";
     $("f-note").value = m.note || "";
     // El instrumento se conserva tal cual salvo que se elija otro: `sel` queda
     // a null y el PATCH sólo manda el ticker, así que el nombre y el tipo
@@ -2086,7 +2150,8 @@
 
   function cancelEdit() {
     EDITING = null;
-    ["f-ticker", "f-qty", "f-price", "f-fee", "f-note"].forEach((i) => ($(i).value = ""));
+    ["f-ticker", "f-qty", "f-price", "f-fee", "f-note", "f-pais", "f-ret-origen", "f-ret-es"]
+      .forEach((i) => ($(i).value = ""));
     sel = null; fPick.hidden = true; fRes.hidden = true; $("f-ccy").hidden = true;
     $("f-submit").textContent = "Añadir";
     $("f-cancel").hidden = true;
@@ -2122,6 +2187,15 @@
     // como una unidad al importe). En cualquier otro caso mandar "" convertiría
     // la casilla en blanco en un cero, así que se queda fuera del cuerpo.
     if (body.quantity === "" && body.side === "div") delete body.quantity;
+    if (body.side === "gasto") { delete body.quantity; delete body.fee; }
+    // El desglose sólo viaja en un dividendo. Una retención total vacía con
+    // desglose se queda fuera del cuerpo: el servidor la calcula como suma.
+    if (body.side === "div") {
+      body.div_pais = $("f-pais").value.trim();
+      body.ret_origen = $("f-ret-origen").value;
+      body.ret_es = $("f-ret-es").value;
+      if (body.fee === "" && (body.ret_origen !== "" || body.ret_es !== "")) delete body.fee;
+    }
     if (sel && sel.symbol === fTk.value.trim()) { body.name = sel.name; body.kind = sel.kind; body.symbol = 1; }
     const editing = EDITING;
     status(editing ? "Guardando cambios…" : "Guardando…");

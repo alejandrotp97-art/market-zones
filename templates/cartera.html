@@ -93,6 +93,7 @@
               <option value="buy">Compra</option>
               <option value="sell">Venta</option>
               <option value="div">Dividendo / cupón</option>
+              <option value="gasto">Gasto de custodia / administración</option>
             </select></label>
             <label>Fecha<input type="date" id="f-date"></label>
             <label><span id="f-qty-lbl">Cantidad</span><input type="number" id="f-qty" step="any" placeholder="10" required></label>
@@ -106,7 +107,17 @@
                  cerraba la segunda fila con un hueco delante. A una columna la
                  fila queda completa —cantidad, precio, comisión, nota— y los
                  cortes caen donde los del resto de la página. -->
+            <!-- Desglose del dividendo (F3). Opcional: sin él, la retención de
+                 arriba es la TOTAL y el ejercicio no la reparte por su cuenta. -->
+            <label class="f-div" hidden>País de origen<input type="text" id="f-pais" maxlength="2"
+              placeholder="US" autocomplete="off" title="Código ISO de dos letras del país que pagó el dividendo"></label>
+            <label class="f-div" hidden>Retención en origen<input type="number" id="f-ret-origen" step="any" min="0" placeholder="opcional"></label>
+            <label class="f-div" hidden>Retención española<input type="number" id="f-ret-es" step="any" min="0" placeholder="opcional"></label>
             <label>Nota<input type="text" id="f-note" placeholder="opcional"></label>
+            <p class="f-gasto mut small wide" hidden>Solo son deducibles los gastos de
+              administración y depósito de valores (art. 26.1 a LIRPF). La comisión de gestión
+              discrecional de carteras no lo es y no se apunta aquí. El importe va en la divisa
+              del valor al que corresponde.</p>
             <button type="submit" class="primary" id="f-submit">Añadir</button>
             <button type="button" class="ghost" id="f-cancel" hidden>Cancelar</button>
           </form>

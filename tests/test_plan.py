@@ -98,13 +98,22 @@ def test_ningun_texto_fiscal_es_una_orden():
             m(4, "sell", 1, 12, "2025-01-01", "USX"),
             m(5, "div", 1, 5, "2025-02-01", "USX"),
             m(6, "sell", 3, 1, "2025-03-01", "0P0001CLDK.F"),
-            m(7, "sell", 1, 1, "", "ZZZ")]
+            m(7, "sell", 1, 1, "", "ZZZ"),
+            # F3: dividendo con país sin convenio, otro sin desglosar y un gasto.
+            {**m(8, "div", 1, 100, "2025-04-01", "BRX"), "fee": 30.0,
+             "div_pais": "BR", "ret_origen": 30.0, "ret_es": 0.0},
+            {**m(9, "div", 1, 100, "2025-04-02", "USY"), "fee": 30.0,
+             "div_pais": "US", "ret_origen": 30.0, "ret_es": 0.0},
+            {**m(10, "div", 1, 50, "2025-04-03", "BRX"), "fee": 5.0},
+            m(11, "gasto", 0, 12, "2025-12-31", "BRX")]
     hechos = hechos_fiscales(movs, Mercado())
     saldos = [{"id": 1, "ano_origen": None, "cajon": "ganancias", "importe": 10.0}]
     salidas = [publicar(h) for h in hechos]
     salidas += [ejercicio(hechos, a, saldos) for a in (2010, 2023, 2024, 2025, 2027)]
     texto = " ".join(_textos(salidas)).lower()
     assert "sin año" in texto and "homogeneidad sin confirmar" in texto  # sí hay texto
+    assert "sin tipo de convenio" in texto and "recuperable en origen" in texto
+    assert "sin desglosar" in texto
     for verbo in VERBOS_DE_ORDEN:
         assert verbo not in texto, f"aparece «{verbo}»"
 

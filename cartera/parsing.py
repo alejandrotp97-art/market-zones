@@ -38,10 +38,19 @@ COLSYN = {
     "fee": {"comision", "fee", "fees", "gastos", "coste", "costes", "comisiones", "corretaje"},
     "name": {"nombre", "name", "denominacion", "fondo", "descripcion del activo", "nombre del activo"},
     "note": {"nota", "note", "comentario", "observaciones"},
+    # Desglose del dividendo (fase F3). Sinónimos ESTRECHOS a propósito: una
+    # columna «Retención» suelta de un extracto es la total, que ya va en
+    # `fee`, y leerla como si fuera la de origen inventaría el reparto.
+    "div_pais": {"pais_div", "pais div", "pais origen", "pais del emisor", "div_pais"},
+    "ret_origen": {"ret_origen", "retencion origen", "retencion en origen"},
+    "ret_es": {"ret_es", "retencion espana", "retencion espanola"},
 }
 
-CARTERA_EXPORT_COLS = ["fecha", "ticker", "nombre", "tipo", "cantidad", "precio",
-                       "comision", "nota"]
+# Las tres columnas del desglose van AL FINAL: un fichero exportado antes de
+# F3 (las ocho primeras) se sigue reconociendo como propio al importarlo.
+CARTERA_EXPORT_COLS_V1 = ["fecha", "ticker", "nombre", "tipo", "cantidad", "precio",
+                          "comision", "nota"]
+CARTERA_EXPORT_COLS = [*CARTERA_EXPORT_COLS_V1, "pais_div", "ret_origen", "ret_es"]
 
 _ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
 # El identificador de Morningstar de un fondo sin bolsa, con o sin la plaza:
@@ -166,6 +175,10 @@ _SIDE_WORDS = {
     "div": {"div", "dividendo", "dividendos", "dividend", "dividends", "cupon",
             "cupones", "coupon", "reparto", "distribucion", "interes",
             "intereses", "rendimiento", "rendimientos"},
+    # Gasto de administración y depósito (art. 26.1 a LIRPF): resta del cajón
+    # de rendimientos. Va por delante de compra y venta porque un extracto lo
+    # escribe «Cargo custodia», y «cargo» sola es una compra.
+    "gasto": {"gasto", "custodia"},
 }
 # Los códigos de una letra y los signos sólo valen cuando son el valor ENTERO.
 # Como subcadena están en todas partes —un guion dentro de una fecha, la "s" de
@@ -178,7 +191,7 @@ _SIDE_CODES = {"c": "buy", "b": "buy", "+": "buy",
 def norm_side(v, qty=None):
     """Dirección del movimiento: código exacto, palabras enteras, signo, y compra.
 
-    Devuelve "buy", "sell" o "div". El vocabulario desconocido cae al SIGNO de
+    Devuelve "buy", "sell", "div" o "gasto". El vocabulario desconocido cae al SIGNO de
     la cantidad y no a una suposición a partir de la primera letra: equivocarse
     aquí invierte una operación en silencio.
 
@@ -194,7 +207,7 @@ def norm_side(v, qty=None):
     if s in _SIDE_CODES:
         return _SIDE_CODES[s]
     words = set(re.findall(r"[a-z]+", s))
-    for side in ("div", "sell", "buy"):                # renta > venta explícita > compra
+    for side in ("div", "gasto", "sell", "buy"):       # renta > gasto > venta > compra
         if words & _SIDE_WORDS[side]:
             return side
     return sign
@@ -203,7 +216,22 @@ def norm_side(v, qty=None):
 # El texto que se escribe en el CSV y el que se lee en pantalla. Palabra
 # completa, nunca un código de una letra: una "d" suelta en una hoja de cálculo
 # está a un dedazo de ser otra cosa.
-SIDE_ES = {"buy": "compra", "sell": "venta", "div": "dividendo"}
+SIDE_ES = {"buy": "compra", "sell": "venta", "div": "dividendo", "gasto": "gasto"}
+
+# El país de un dividendo: ISO 3166-1 alfa-2, que es lo que usan el modelo 100
+# y los convenios. Un nombre («Estados Unidos») no se traduce: adivinarlo es
+# justo lo que no se hace con un dato fiscal.
+_PAIS_RE = re.compile(r"^[A-Z]{2}$")
+
+
+def norm_pais(x) -> str | None:
+    """`"us"` → `"US"`; vacío → None; cualquier otra cosa → ValueError."""
+    s = "" if x is None else str(x).strip().upper()
+    if not s or s == "NAN":
+        return None
+    if not _PAIS_RE.match(s):
+        raise ValueError("el país va en código ISO de dos letras (US, DE, FR…)")
+    return s
 
 
 def side_es(side: str) -> str:
