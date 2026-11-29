@@ -128,6 +128,10 @@
             <label class="f-tr" hidden>Participaciones de destino<input type="number" id="f-dest-qty" step="any" min="0"></label>
             <label class="f-tr" hidden>Valor liquidativo de destino<input type="number" id="f-dest-nav" step="any" min="0"></label>
             <label>Nota<input type="text" id="f-note" placeholder="opcional"></label>
+            <!-- F7: un valor DENTRO de la Cuenta Financia Europa lleva su propia
+                 cola FIFO (art. 95 ter.5) y no integra la base hasta disponer. -->
+            <label class="f-chk" title="Art. 95 ter LIRPF: solo adquisiciones, transmisiones y dividendos">
+              <input type="checkbox" id="f-cuenta"> Dentro de la Cuenta Financia Europa</label>
             <p class="f-tr mut small wide" hidden>Traspaso entre fondos de inversión (LIRPF art. 94):
               sin transmisión ni resultado. Los lotes pasan al destino con su fecha y su coste
               originales. Los ETF quedan fuera de este régimen.</p>
@@ -312,6 +316,18 @@
             <label>Valor declarado (€) <input type="number" id="irpf-d-valor" step="any" min="0" required></label>
             <button type="submit" class="primary-mini">Apuntar último valor declarado</button>
             <span class="mut small" id="irpf-i-msg"></span>
+          </form>
+          <!-- Cuenta Financia Europa (F7, art. 95 ter). Aportación y disposición
+               son dinero; la disposición lleva el valor liquidativo que da la
+               entidad, porque de él sale la ganancia (95 ter.3). -->
+          <form id="irpf-fe-form" class="fi-bar" style="margin-top:6px">
+            <label>Cuenta Financia Europa <select id="irpf-fe-tipo">
+              <option value="aportacion">Aportación</option>
+              <option value="disposicion">Disposición</option></select></label>
+            <label>Fecha <input type="date" id="irpf-fe-fecha" required></label>
+            <label>Importe (€) <input type="number" id="irpf-fe-imp" step="any" min="0" required></label>
+            <label>Valor liquidativo (€) <input type="number" id="irpf-fe-vl" step="any" min="0" placeholder="solo disposición"></label>
+            <button type="submit" class="primary-mini">Apuntar en la cuenta</button>
           </form>
         </section>
 

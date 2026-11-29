@@ -701,6 +701,38 @@ Reglas y fuentes en `docs/PLAN_FISCALIDAD.md` (R2–R5 y R7).
     plazo «del 1 de enero al 31 de marzo de <año+1>». **Sin sanciones**
     (C-788/19, Ley 5/2022). Rutas: `POST /api/cartera/irpf/entidades` y
     `POST /api/cartera/irpf/declarado` (alta, cambio y `delete`).
+- **Cuenta Financia Europa (R17; F7, `cartera/irpf/cuenta_fe.py`,
+  `cuenta_fe` en el ejercicio).** Art. 95 ter LIRPF (RDL 29/2026,
+  BOE-A-2026-20823), convalidado (BOE-A-2026-23755, 13-11-2026).
+  - Dónde vive: los valores de dentro son movimientos corrientes con
+    `cuenta = 'CAIFE'` (solo compra, venta y dividendo; un traspaso no,
+    95 ter.6). Las aportaciones y disposiciones son dinero y van en su tabla,
+    `irpf_cuenta_fe(fecha, tipo, importe, valor_liquidativo, nota)`: así
+    `compute()`, las alertas y la rentabilidad no aprenden lados sin títulos.
+  - FIFO: lo de dentro lleva cola propia, `CAIFE:<ISIN>` (95 ter.5). Sus
+    transmisiones son hechos `transmision_cuenta`: se ve el resultado, pero
+    **no integran** ningún cajón (95 ter.3). El dividendo de dentro va a
+    rendimientos de su año como cualquier otro (95 ter.7).
+  - Disposición: total, `valor liquidativo − aportaciones pendientes`;
+    parcial, `importe × (VL − pendientes) / VL`, y se recupera
+    `importe × pendientes / VL`. El VL lo apunta la persona (lo certifica la
+    entidad). La pérdida de una parcial espera y minora las ganancias
+    siguientes; la total la integra (95 ter.3 c).
+  - Exención (95 ter.4): de la ganancia, la parte proporcional a lo recuperado
+    de aportaciones con **más** de cinco años (las más antiguas primero): 100 %
+    hasta 10.000 € de por vida y 20 % del resto. Lo que queda es un hecho
+    `disposicion_cuenta` del cajón de ganancias del año.
+  - Límite: una aportación que deje más de 150.000 € pendientes es un 400 y no
+    se guarda; el borrado también se comprueba. Ruta:
+    `POST /api/cartera/irpf/cuenta-fe` (`delete` con `id`).
+  - Identidad con `compute()` (L4): se mantiene sumando las transmisiones de
+    dentro y de fuera **mientras ningún ticker esté a la vez dentro y fuera**;
+    si lo está, la vista de cartera mezcla las dos colas y la fiscal no.
+  - Lagunas: desarrollo reglamentario del 95 ter.10 (la DF 11ª.3 a impide
+    contratar la cuenta hasta la orden ministerial), movilización, 95 ter.8 y
+    9, reducciones de capital dentro, la cuenta «Reinversión» (DA 66ª) y la
+    exportación CSV, que no lleva `cuenta`. Una adquisición dentro en la
+    ventana de una pérdida de fuera solo avisa (¿alcanza el art. 33.5?).
 - **Lo exacto y lo estimado, separados**: los cajones salen del libro; la base
   liquidable y la cuota van bajo `estimacion`, etiquetadas.
 - **`null` no es cero.** Un hecho sin cambio en euros, o sin fecha, deja el
@@ -787,6 +819,8 @@ Ordenados por lo que aportarían a quien tiene dinero dentro.
 | `tests/test_irpf_cripto_api.py` | 4 | alta y CSV de una recompensa, rechazo fuera de cripto, bloque del ejercicio |
 | `tests/test_irpf_lucrativas.py` | 15 | donación lote a lote (STS 616/2024), herencia, derechos, liberadas, DT 9ª, identidad con compute() |
 | `tests/test_irpf_informativas.py` | 10 | 720/721: umbral conjunto, entidad ES, sin precio, media del 4.º trimestre, +20.000 €, extinción, OKX |
+| `tests/test_irpf_cuenta_fe.py` | 20 | 95 ter: cola propia, sin integrar dentro, fórmula total y parcial, 5 años estrictos, más antiguas primero, tope de 10.000 €, pérdida en espera, 150.000 €, identidad |
+| `tests/test_irpf_cuenta_fe_api.py` | 7 | movimiento dentro, lados rechazados, límite, VL obligatorio, borrado comprobado, ejercicio |
 | `tests/test_irpf_informativas_api.py` | 7 | alta de los lados nuevos, entidades, declarado, CSV de ida y vuelta y de antes |
 | `tests/test_cartera_backup.py` | 18 | copia, verificación, rotación |
 | `tests/test_geo.py` | 18 | transparencia por país |

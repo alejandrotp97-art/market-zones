@@ -58,6 +58,7 @@ from cartera.fiscal import simulate_sale as _simulate_sale
 # siendo detalles internos, así que se reexportan con el guion bajo con el que
 # los llama el resto de este fichero.
 from cartera.irpf import cripto as _irpf_cripto
+from cartera.irpf import cuenta_fe as _CUENTA_FE
 from cartera.irpf.ejercicio import CAJONES as _IRPF_CAJONES
 from cartera.irpf.ejercicio import ejercicio as _irpf_ejercicio
 from cartera.irpf.informativas import modelos_720_721 as _irpf_modelos_720_721
@@ -1067,6 +1068,11 @@ def _cartera_conn():
     # aditiva: NULL en todo lo anterior, que no es ningún traspaso.
     if "traspaso_id" not in have:
         c.execute("ALTER TABLE movements ADD COLUMN traspaso_id TEXT")
+    # Cuenta Financia Europa (F7, art. 95 ter): 'CAIFE' marca un valor
+    # adquirido, transmitido o cobrado DENTRO de la cuenta. Aditiva: NULL en
+    # todo lo anterior, que es de fuera.
+    if "cuenta" not in have:
+        c.execute("ALTER TABLE movements ADD COLUMN cuenta TEXT")
     # El TER no lo publica el endpoint de cotizaciones que usa este panel, y no
     # se inventa: lo escribe quien tiene el folleto delante. Tabla aparte y no
     # una columna en `movements` porque es una propiedad del INSTRUMENTO, no de
@@ -1132,6 +1138,13 @@ def _cartera_conn():
     # El valor que determinó cada declaración presentada, por año, modelo y
     # bloque: la regla de los 20.000 € de los años siguientes compara con él, y
     # el libro no puede saber qué se presentó.
+    # Aportaciones y disposiciones de la Cuenta Financia Europa (F7). Son
+    # dinero, no títulos, y la disposición lleva el valor liquidativo del día
+    # (art. 95 ter.3): por eso no son movimientos (ver `cartera.irpf.cuenta_fe`).
+    c.execute("""CREATE TABLE IF NOT EXISTS irpf_cuenta_fe(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, tipo TEXT NOT NULL,
+        importe REAL NOT NULL, valor_liquidativo REAL, nota TEXT,
+        created TEXT DEFAULT CURRENT_TIMESTAMP)""")
     c.execute("""CREATE TABLE IF NOT EXISTS irpf_720_declarado(
         ano INTEGER NOT NULL, modelo TEXT NOT NULL, bloque TEXT NOT NULL,
         valor REAL NOT NULL, PRIMARY KEY (ano, modelo, bloque))""")
@@ -2148,7 +2161,7 @@ def _positions(movs):
 def _cartera_payload():
     with _cartera_conn() as c:
         cur = c.execute("SELECT id,date,ticker,name,kind,side,quantity,price,fee,note,"
-                        "div_pais,ret_origen,ret_es,traspaso_id FROM movements "
+                        "div_pais,ret_origen,ret_es,traspaso_id,cuenta FROM movements "
                         "ORDER BY date DESC, id DESC")
         cols = [d[0] for d in cur.description]
         movs = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
@@ -2314,6 +2327,20 @@ def _motivo_no_recompensa(kind):
     return None
 
 
+def _norm_cuenta(v, side):
+    """`'CAIFE'` o None. Solo una compra, una venta o un dividendo pueden ir
+    dentro de la Cuenta Financia Europa: un traspaso no (art. 95 ter.6), y el
+    resto de lados no tiene regla dentro de ella."""
+    if v in (None, "", False):
+        return None
+    if v is True or str(v).strip().upper() == _CUENTA_FE.CUENTA:
+        if side not in _CUENTA_FE.LADOS_DENTRO:
+            raise ValueError("dentro de la Cuenta Financia Europa solo se apuntan "
+                             "adquisiciones, transmisiones y dividendos")
+        return _CUENTA_FE.CUENTA
+    raise ValueError("«cuenta» no reconocida (solo CAIFE)")
+
+
 @app.route("/api/cartera", methods=["POST"])
 def api_cartera_add():
     d = request.get_json(force=True, silent=True) or {}
@@ -2346,6 +2373,7 @@ def api_cartera_add():
         return jsonify({"error": "instrumento, cantidad y precio son obligatorios"}), 400
     try:
         desg, fee = _desglose_dividendo(d, side, fee)
+        cuenta = _norm_cuenta(d.get("cuenta"), side)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     name = str(d.get("name", "")).strip()
@@ -2366,10 +2394,10 @@ def api_cartera_add():
         kind, fee = "Cripto", 0.0
     with _cartera_conn() as c:
         c.execute("INSERT INTO movements(date,ticker,name,kind,side,quantity,price,fee,note,"
-                  "div_pais,ret_origen,ret_es) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                  "div_pais,ret_origen,ret_es,cuenta) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   (_norm_date(d.get("date")) if d.get("date") else "", tk, name, kind, side, abs(qty), price,
                    fee, str(d.get("note", "")).strip(),
-                   desg["div_pais"], desg["ret_origen"], desg["ret_es"]))
+                   desg["div_pais"], desg["ret_origen"], desg["ret_es"], cuenta))
     _seed_geo_async(_geo_unknown([tk]))
     return jsonify(_cartera_payload())
 
@@ -3226,11 +3254,12 @@ def api_cartera_edit(mid):
     d = request.get_json(force=True, silent=True) or {}
     with _cartera_conn() as c:
         row = c.execute("SELECT id,date,ticker,name,kind,side,quantity,price,fee,note,"
-                        "div_pais,ret_origen,ret_es FROM movements WHERE id=?", (mid,)).fetchone()
+                        "div_pais,ret_origen,ret_es,cuenta FROM movements WHERE id=?",
+                        (mid,)).fetchone()
         if row is None:
             return jsonify({"error": "ese movimiento ya no existe"}), 404
         cols = ("id", "date", "ticker", "name", "kind", "side", "quantity", "price", "fee", "note",
-                "div_pais", "ret_origen", "ret_es")
+                "div_pais", "ret_origen", "ret_es", "cuenta")
         cur = dict(zip(cols, row, strict=True))
         # Un traspaso son dos filas enlazadas cuyo coste sale del libro: editar
         # una sola las descuadraría. Se borra (las dos) y se vuelve a apuntar.
@@ -3281,6 +3310,11 @@ def api_cartera_edit(mid):
         # FINAL: cambiar un dividendo a venta borra su desglose, y un gasto se
         # queda siempre con cantidad y comisión 0.
         lado = upd.get("side", cur["side"])
+        if "cuenta" in d or (cur["cuenta"] and lado != cur["side"]):
+            try:
+                upd["cuenta"] = _norm_cuenta(d.get("cuenta", cur["cuenta"]), lado)
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
         if lado == "gasto":
             upd["quantity"], upd["fee"] = 0.0, 0.0
         if lado == "liberadas":
@@ -3735,6 +3769,10 @@ def api_cartera_irpf_ejercicio():
         return jsonify({"error": "«año» fuera de rango"}), 400
     movs = _cartera_payload()["movements"]
     hechos = _hechos_fiscales(movs, _Market())
+    # Lo que tributa de cada disposición de la Cuenta Financia Europa entra en
+    # el cajón de ganancias de su año como un hecho más (art. 95 ter.3).
+    eventos = _irpf_cuenta_eventos()
+    hechos += _CUENTA_FE.calcular(eventos)["hechos"]
     saldos = _irpf_saldos()
     # `hoy` decide qué ventanas de la pérdida diferida (R7) siguen abiertas.
     e = _irpf_ejercicio(hechos, ano, saldos,
@@ -3751,6 +3789,12 @@ def api_cartera_irpf_ejercicio():
         [dict(m, source_id=origen.get(m["id"])) for m in movs], ano, _Market(),
         entidades={x["clave"]: x for x in entidades}, declarados=declarados,
         hoy=str(pd.Timestamp.today().normalize())[:10])
+    e["cuenta_fe"] = _CUENTA_FE.del_ano(eventos, movs, ano, _Market(),
+                                        hoy=str(pd.Timestamp.today().normalize())[:10],
+                                        hechos=hechos)
+    if e["cuenta_fe"]["hay"]:
+        e["supuestos"].extend(_CUENTA_FE.SUPUESTOS)
+        e["avisos"].extend(e["cuenta_fe"]["avisos"])
     del_ano = [_hecho_publico(h) for h in hechos if h.get("ano") == ano]
     return _json_response({
         **e,
@@ -3761,6 +3805,60 @@ def api_cartera_irpf_ejercicio():
         "anos": sorted({h["ano"] for h in hechos if h.get("ano")} | {hoy}),
         "base": BASE_CCY,
     }, max_age=0)
+
+
+def _irpf_cuenta_eventos():
+    with _cartera_conn() as c:
+        cur = c.execute("SELECT id, fecha, tipo, importe, valor_liquidativo, nota "
+                        "FROM irpf_cuenta_fe ORDER BY fecha, id")
+        cols = [x[0] for x in cur.description]
+        return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+
+@app.route("/api/cartera/irpf/cuenta-fe", methods=["POST"])
+def api_cartera_irpf_cuenta_fe():
+    """Aportación o disposición de la Cuenta Financia Europa (F7, art. 95 ter).
+
+    `{tipo: aportacion|disposicion, fecha, importe, valor_liquidativo, nota}` la
+    apunta; `{id, delete: true}` la quita. Antes de guardar se recorre la cuenta
+    entera con el cambio: si deja una aportación por encima de 150.000 €
+    pendientes o una disposición sin valor liquidativo, se rechaza y no se
+    guarda nada. El borrado también se comprueba, porque quitar una disposición
+    devuelve aportaciones a «pendientes» y puede pasar del límite.
+    """
+    d = request.get_json(force=True, silent=True) or {}
+    eventos = _irpf_cuenta_eventos()
+    if d.get("delete"):
+        sid = d.get("id")
+        if isinstance(sid, bool) or not str(sid or "").isdigit():
+            return jsonify({"error": "«id» ilegible"}), 400
+        if not any(e["id"] == int(sid) for e in eventos):
+            return jsonify({"error": "no hay ningún movimiento de la cuenta con ese «id»"}), 404
+        resto = [e for e in eventos if e["id"] != int(sid)]
+        err = _CUENTA_FE.calcular(resto)["errores"]
+        if err:
+            return jsonify({"error": err[0]["error"]}), 400
+        with _cartera_conn() as c:
+            c.execute("DELETE FROM irpf_cuenta_fe WHERE id=?", (int(sid),))
+        return jsonify({"eventos": _irpf_cuenta_eventos()})
+    tipo = str(d.get("tipo") or "")
+    if tipo not in ("aportacion", "disposicion"):
+        return jsonify({"error": "«tipo» ha de ser aportacion o disposicion"}), 400
+    fecha = _norm_date(d.get("fecha")) if d.get("fecha") else ""
+    importe = _num(d.get("importe"))
+    if not fecha or importe is None or not (0 < importe <= 1e9):
+        return jsonify({"error": "fecha e importe positivo son obligatorios"}), 400
+    vl = _num(d.get("valor_liquidativo")) if tipo == "disposicion" else None
+    nuevo = {"id": 10**12, "tipo": tipo, "fecha": fecha, "importe": importe,
+             "valor_liquidativo": vl}
+    err = _CUENTA_FE.calcular([*eventos, nuevo])["errores"]
+    if err:
+        return jsonify({"error": err[0]["error"]}), 400
+    with _cartera_conn() as c:
+        c.execute("INSERT INTO irpf_cuenta_fe(fecha, tipo, importe, valor_liquidativo, nota) "
+                  "VALUES(?,?,?,?,?)", (fecha, tipo, importe, vl,
+                                        str(d.get("nota") or "").strip()[:200] or None))
+    return jsonify({"eventos": _irpf_cuenta_eventos()})
 
 
 def _irpf_entidades():

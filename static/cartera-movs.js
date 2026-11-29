@@ -54,7 +54,7 @@
     $("mov-body").innerHTML = movs.map((m) => `
       <tr>
         <td>${m.date ? esc(m.date) : "—"}</td><td>${assetCell(m.ticker, m.name, m.kind)}</td>
-        <td><span class="side ${esc(m.side)}">${esc(SIDE_ES[m.side] || m.side)}</span></td>
+        <td><span class="side ${esc(m.side)}">${esc(SIDE_ES[m.side] || m.side)}</span>${m.cuenta ? ` <span class="mut small" title="Cuenta Financia Europa (art. 95 ter)">${esc(m.cuenta)}</span>` : ""}</td>
         <td class="num">${qty(m.quantity)}</td><td class="num">${money(m.price, 4)}</td>
         <td class="num">${money(m.fee)}</td><td class="note">${esc(m.note || "")}</td>
         <td class="num">${String(m.side).startsWith("traspaso_") ? "" : `<button class="edit" data-id="${esc(m.id)}" title="corregir en la cartera">✎</button>`}</td>

@@ -87,8 +87,13 @@ def _r(x):
     return None if x is None else round(x, 2)
 
 
+# Lo que integra el cajón de ganancias: las transmisiones y la parte que
+# tributa de una disposición de la Cuenta Financia Europa (art. 95 ter.3).
+_GANANCIAS = ("transmision", "disposicion_cuenta")
+
+
 def _valor(h):
-    if h["tipo"] == "transmision":
+    if h["tipo"] in _GANANCIAS:
         return h.get("computable", h.get("resultado"))
     return h.get("rendimiento")
 
@@ -99,7 +104,7 @@ def _integrado(h):
 
 
 def _cajon(h):
-    return "ganancias" if h["tipo"] == "transmision" else "rendimientos"
+    return "ganancias" if h["tipo"] in _GANANCIAS else "rendimientos"
 
 
 def _valor_gasto(h):
@@ -120,8 +125,11 @@ def saldos_del_ano(hechos, ano):
         # daría por resuelta una duda abierta. Se enseña aparte, en `cripto`.
         # Una herencia o donación recibida y unas acciones liberadas (F6) son
         # adquisiciones: no hay renta hasta que se transmiten.
+        # Una transmisión dentro de la Cuenta Financia Europa no integra la
+        # base hasta la disposición (art. 95 ter.3).
         if h.get("ano") != ano or h["tipo"] in ("traspaso", "recompensa",
-                                                 "adquisicion_lucrativa", "liberadas"):
+                                                 "adquisicion_lucrativa", "liberadas",
+                                                 "transmision_cuenta"):
             continue
         b = out[_cajon(h)]
         if h["tipo"] == "gasto":

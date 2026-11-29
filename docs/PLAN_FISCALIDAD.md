@@ -55,7 +55,7 @@ Normativa leída en el **texto consolidado del BOE**, con la «última actualiza
 | R14 | Donaciones y herencias | 33.3.b, 33.5.c y 36 | La donación computa la ganancia pero no la pérdida (STS 616/2024) · el heredero toma el valor del Impuesto sobre Sucesiones |
 | R15 | Coeficientes de abatimiento | DT 9ª | Solo para lo comprado antes del 31-12-1994, con el límite acumulado de 400.000 € desde 2015 |
 | R16 | Modelos 720 y 721 | DA 18ª LGT; RGAT 42 bis–quater | >50.000 € por bloque, sumando todas las entidades extranjeras (RGAT 42 bis–quater y 54 bis; corregido en T7) · la siguiente declaración, si sube >20.000 € · del 1-1 al 31-3 |
-| R17 | Cuenta de Ahorro e Inversión Financia Europa | 95 ter y DA 66ª (RDL 29/2026) | Hasta 150k € de aportaciones · ganancia diferida · exención con >5 años: 100 % hasta 10k € y 20 % del resto · sin traspasos dentro de la cuenta · valores no homogéneos con los de fuera |
+| R17 | Cuenta de Ahorro e Inversión Financia Europa | 95 ter y DA 66ª (RDL 29/2026) | Hasta 150k € de aportaciones **pendientes de recuperación** · ganancia diferida hasta la disposición, medida por el **valor liquidativo** de la cuenta (total: VL − pendientes; parcial: importe × (VL − pendientes)/VL), no por la suma de transmisiones · la pérdida de una parcial espera (3.c) · exención de la parte atribuible a aportaciones con **más** de 5 años (las más antiguas primero): 100 % hasta 10k € de por vida y 20 % del resto · sin traspasos dentro (94.1 a) · no homogéneos solo a efectos del 37.2 · dividendos fuera del régimen (95 ter.7) · DA 66ª es la cuenta «Reinversión», fuera de alcance (verificado en T8) |
 
 ## 3. Invariantes que no se negocian
 
@@ -147,5 +147,5 @@ Prioridad según lo que de verdad aparece en esta cartera: fondos, ETF, acciones
 3. **Recompra (33.5.e) aplicada a cripto**: no hay doctrina localizada.
 4. **Tipo de convenio con EE. UU. y doctrina de la DGT sobre el exceso de retención**: sin verificar en el BOE.
 5. **Régimen foral** (País Vasco, Navarra): queda fuera de alcance salvo que se pida.
-6. **Convalidación del RDL 29/2026**: solo confirmada por fuente secundaria. Comprobarlo antes de F7.
+6. **Convalidación del RDL 29/2026**: verificada en el BOE (T8): Resolución de 12-11-2026 del Congreso, BOE-A-2026-23755 (BOE de 13-11-2026).
 7. **DAC8**: sin transponer a 25/11/2026. Revisarlo cuando se publique, porque cambia lo que OKX informa a Hacienda.

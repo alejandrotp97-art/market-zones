@@ -1068,6 +1068,34 @@
       ${(d.declarados || []).length ? `<p class="mut small">Declarado: ${d.declarados.map((x) =>
         `${x.ano} · ${esc(x.modelo)} ${esc(x.bloque.replace("_", " "))}: ${eur(x.valor)} <button type="button" class="ghost" data-irpf-dec-del="${x.ano}|${esc(x.modelo)}|${esc(x.bloque)}" title="Quitar">×</button>`).join(" · ")}</p>` : ""}
       <p class="mut small">${esc(inf.nota_sanciones)} Supuestos: ${inf.supuestos.map(esc).join(" ")}</p>` : "";
+    // F7: Cuenta Financia Europa (art. 95 ter). Lo de dentro solo integra la
+    // base al disponer; aquí se ve lo pendiente, la antigüedad y lo exento.
+    const fe = d.cuenta_fe;
+    const feBlock = fe && fe.hay ? `
+      <div class="ex-h" style="margin-top:14px">Cuenta Financia Europa · ${esc(fe.fuente)}</div>
+      ${fila("Aportaciones pendientes de recuperación", `${eur(fe.pendientes)} de ${eur(fe.limite)}`)}
+      ${fila("Exención del 100 % ya aplicada (de por vida)", `${eur(fe.exencion_usada)} de ${eur(fe.exencion_maxima)}`)}
+      ${fe.perdida_pendiente ? fila("Pérdida de disposiciones parciales pendiente (95 ter.3 c)", eur(fe.perdida_pendiente)) : ""}
+      ${fila("Renta diferida (estimación)", nulo(fe.renta_diferida_estimada, fe.why_renta_diferida))}
+      ${fe.renta_diferida_estimada != null ? `<p class="mut small">${esc(fe.why_renta_diferida)}</p>` : ""}
+      ${fe.tramos.length ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Aportación</th>
+        <th class="num">Importe</th><th class="num">Pendiente</th><th>Cumple 5 años</th><th></th></tr></thead><tbody>
+        ${fe.tramos.map((t) => `<tr><td>${esc(t.fecha)}</td><td class="num">${eur(t.importe)}</td>
+          <td class="num">${eur(t.pendiente)}</td>
+          <td>${esc(t.cumple_5_anos)}${t.mas_de_5_anos ? " · más de 5 años" : ""}</td>
+          <td><button type="button" class="ghost" data-irpf-fe-del="${t.id}" title="Quitar">×</button></td></tr>`).join("")}
+        </tbody></table></div>` : ""}
+      ${fe.disposiciones.length ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Disposición</th>
+        <th class="num">Importe</th><th class="num">Valor liquidativo</th><th class="num">Resultado</th>
+        <th class="num">Exento 100 %</th><th class="num">Exento 20 %</th><th class="num">Computable</th><th></th></tr></thead><tbody>
+        ${fe.disposiciones.map((x) => `<tr><td>${esc(x.fecha)}${x.total ? " · total" : ""}</td>
+          <td class="num">${eur(x.importe)}</td><td class="num">${eur(x.valor_liquidativo)}</td>
+          <td class="num">${signed(x.resultado, " €")}</td><td class="num">${eur(x.exencion_100)}</td>
+          <td class="num">${eur(x.exencion_20)}</td><td class="num"><b>${signed(x.computable, " €")}</b></td>
+          <td><button type="button" class="ghost" data-irpf-fe-del="${x.id_evento}" title="Quitar">×</button></td></tr>`).join("")}
+        </tbody></table></div>` : `<p class="mut small">Ninguna disposición en ${d.ano}.</p>`}
+      <p class="mut small">${esc(fe.convalidacion.texto)} (${esc(fe.convalidacion.boe)}).
+        Lagunas: ${fe.lagunas.map(esc).join(" ")}</p>` : "";
     const aplicado = arr.aplicado.map((a) =>
       fila(`Saldo ${a.ano_origen == null ? "sin año" : a.ano_origen} (${esc(CAJON_ES[a.cajon])}) contra ${esc(CAJON_ES[a.contra])}`,
            "−" + eur(a.importe))).join("");
@@ -1122,6 +1150,7 @@
       ${lucBlock}
       ${dt9}
       ${infBlock}
+      ${feBlock}
       ${retenc ? `<div class="ex-h" style="margin-top:14px">Retención en reembolsos y ventas de ETF · estimación</div>${retenc}` : ""}
       <p class="mut small"><b>Esto no es asesoramiento fiscal.</b> Los cajones salen de este
         libro; la base y la cuota no conocen las rentas del ahorro de fuera de esta cartera ni
@@ -1161,6 +1190,14 @@
       enviar("/api/cartera/irpf/declarado", { ano: $("irpf-d-ano").value, modelo, bloque,
         valor: $("irpf-d-valor").value });
     };
+    $("irpf-fe-form").onsubmit = (ev) => {
+      ev.preventDefault();
+      enviar("/api/cartera/irpf/cuenta-fe", { tipo: $("irpf-fe-tipo").value,
+        fecha: $("irpf-fe-fecha").value, importe: $("irpf-fe-imp").value,
+        valor_liquidativo: $("irpf-fe-vl").value });
+    };
+    $("irpf").querySelectorAll("[data-irpf-fe-del]").forEach((b) => b.addEventListener("click", () =>
+      enviar("/api/cartera/irpf/cuenta-fe", { id: Number(b.dataset.irpfFeDel), delete: true })));
     $("irpf").querySelectorAll("[data-irpf-ent-del]").forEach((b) => b.addEventListener("click", () =>
       enviar("/api/cartera/irpf/entidades", { clave: b.dataset.irpfEntDel, delete: true })));
     $("irpf").querySelectorAll("[data-irpf-dec-del]").forEach((b) => b.addEventListener("click", () => {
@@ -2284,6 +2321,7 @@
     $("f-ret-origen").value = m.ret_origen ?? "";
     $("f-ret-es").value = m.ret_es ?? "";
     $("f-note").value = m.note || "";
+    $("f-cuenta").checked = m.cuenta === "CAIFE";
     // El instrumento se conserva tal cual salvo que se elija otro: `sel` queda
     // a null y el PATCH sólo manda el ticker, así que el nombre y el tipo
     // guardados no se pisan con los de una búsqueda que nadie hizo.
@@ -2300,6 +2338,7 @@
     ["f-ticker", "f-qty", "f-price", "f-fee", "f-note", "f-pais", "f-ret-origen", "f-ret-es",
      "f-dest", "f-dest-qty", "f-dest-nav"]
       .forEach((i) => ($(i).value = ""));
+    $("f-cuenta").checked = false;
     sel = null; fPick.hidden = true; fRes.hidden = true; $("f-ccy").hidden = true;
     $("f-submit").textContent = "Añadir";
     $("f-cancel").hidden = true;
@@ -2347,7 +2386,10 @@
       return;
     }
     const body = { date: $("f-date").value, ticker: fTk.value, side: $("f-side").value,
-      quantity: $("f-qty").value, price: $("f-price").value, fee: $("f-fee").value, note: $("f-note").value };
+      quantity: $("f-qty").value, price: $("f-price").value, fee: $("f-fee").value, note: $("f-note").value,
+      // Siempre viaja: vacío la quita al corregir, y marcada en un lado que no
+      // cabe en la cuenta la rechaza el servidor con su motivo.
+      cuenta: $("f-cuenta").checked ? "CAIFE" : "" };
     // Una cantidad vacía sólo es legítima en un dividendo (el servidor la toma
     // como una unidad al importe). En cualquier otro caso mandar "" convertiría
     // la casilla en blanco en un cero, así que se queda fuera del cuerpo.

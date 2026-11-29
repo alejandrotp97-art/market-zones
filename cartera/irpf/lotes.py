@@ -61,6 +61,7 @@ import datetime
 from ..parsing import FAR_FUTURE, LUCRATIVAS_IN, instrument_kind, ordenar_libro, symbol_isin
 from ..positions import fx_lookup
 from . import cripto as _cripto
+from . import cuenta_fe as _cuenta
 from . import lucrativas as _lucrativas
 from .normativa import PARAMETROS
 from .traspasos import TEXTO_TRASPASO, retencion_estimada
@@ -210,8 +211,15 @@ def hechos_fiscales(movs, market) -> list[dict]:
             clave, homog = cr["base"], _cripto.HOMOGENEIDAD
             if cr["quote"] is not None:
                 rate = cr["rate"]
+        # Cuenta Financia Europa (F7, art. 95 ter.5): lo de dentro no es
+        # homogéneo con lo de fuera, así que lleva su propia cola.
+        dentro = _cuenta.es_de_la_cuenta(m)
+        if dentro:
+            clave = _cuenta.clave_en_cuenta(clave)
         base = {"fecha": fecha or None, "ano": _ano(fecha), "clave": clave,
                 "ticker": t, "homogeneidad": homog, "id_movimiento": m["id"]}
+        if dentro:
+            base["cuenta"] = _cuenta.CUENTA
 
         if m["side"] == "gasto":
             # Convenio del libro: cantidad 0 y el importe en `price`, en la
@@ -317,7 +325,12 @@ def hechos_fiscales(movs, market) -> list[dict]:
             continue
 
         h = _transmitir(cola, base, q, px, fee, rate, m.get("kind"), abiertas,
-                        r7=cr is None, why_rate=cr and cr["why"])
+                        r7=cr is None and not dentro, why_rate=cr and cr["why"])
+        if dentro:
+            # 95 ter.3: el resultado se conoce, pero no integra la base hasta
+            # una disposición, que lo mide por el valor liquidativo y no por
+            # la suma de estas transmisiones (`cuenta_fe.calcular`).
+            h["tipo"], h["retencion_estimada"] = "transmision_cuenta", None
         hechos.append(h)
         if cr is not None and cr["permuta"]:
             # Lo recibido a cambio: qty·precio unidades de la moneda de pago, a

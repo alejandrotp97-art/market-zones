@@ -373,3 +373,39 @@ def test_una_caida_sin_recuperar_no_inventa_la_linea_de_recuperacion():
     d = diary([], drawdown={"max": -0.2, "peak": "2024-01-01",
                             "trough": "2024-03-01", "recovered": None})
     assert "rec" not in {x["kind"] for x in d}
+
+
+def test_ningun_texto_fiscal_de_f7_es_una_orden():
+    """F7: el bloque de la Cuenta Financia Europa, con errores, avisos,
+    supuestos y lagunas, claves incluidas."""
+    from cartera.irpf import cuenta_fe as C
+    from cartera.irpf.lotes import hechos_fiscales
+
+    class Mercado:
+        def warm(self, t): pass
+        def currency(self, t): return "EUR"
+        def base_factor(self, c): return (c, 1.0)
+        def fx_series(self, c): return None
+        def fx_now(self, c): return 1.0
+        def last_price(self, t): return None
+
+    def m(i, side, q, px, date, cuenta=None):
+        return {"id": i, "date": date, "ticker": "IE00B4L5Y983.DE", "side": side,
+                "quantity": q, "price": px, "fee": 0.0, "name": "", "kind": "",
+                "cuenta": cuenta}
+
+    movs = [m(1, "buy", 10, 100, "2026-01-01"), m(2, "sell", 10, 80, "2026-03-01"),
+            m(3, "buy", 10, 80, "2026-03-15", "CAIFE"), m(4, "sell", 5, 90, "2026-04-01", "CAIFE")]
+    ev = [{"id": 1, "tipo": "aportacion", "fecha": "2026-01-01", "importe": 20_000},
+          {"id": 2, "tipo": "aportacion", "fecha": "2026-02-01", "importe": 200_000},
+          {"id": 3, "tipo": "disposicion", "fecha": "2027-01-01", "importe": 5, "valor_liquidativo": None},
+          {"id": 4, "tipo": "disposicion", "fecha": "2032-01-02", "importe": 9, "valor_liquidativo": 8},
+          {"id": 5, "tipo": "disposicion", "fecha": "2032-01-02", "importe": 30_000,
+           "valor_liquidativo": 30_000}]
+    h = hechos_fiscales(movs, Mercado())
+    salidas = [C.del_ano(ev, movs, a, Mercado(), hoy="2032-06-01", hechos=h) for a in (2026, 2032)]
+    texto = " ".join(_textos(salidas)).lower()
+    assert "150.000" in texto and "valor liquidativo" in texto and "33.5" in texto
+    assert "95 ter.10" in texto and "sin precio" in texto
+    for verbo in VERBOS_DE_ORDEN:
+        assert verbo not in texto, f"aparece «{verbo}»"
