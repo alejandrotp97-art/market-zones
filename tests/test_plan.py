@@ -105,15 +105,26 @@ def test_ningun_texto_fiscal_es_una_orden():
             {**m(9, "div", 1, 100, "2025-04-02", "USY"), "fee": 30.0,
              "div_pais": "US", "ret_origen": 30.0, "ret_es": 0.0},
             {**m(10, "div", 1, 50, "2025-04-03", "BRX"), "fee": 5.0},
-            m(11, "gasto", 0, 12, "2025-12-31", "BRX")]
+            m(11, "gasto", 0, 12, "2025-12-31", "BRX"),
+            # F5: permuta sin valor del dólar, par con euro, recompensa y un par
+            # contra otra cripto, que no tiene valor en euros.
+            {**m(12, "buy", 1, 100, "2025-01-05", "BTC-EUR"), "kind": "Cripto"},
+            {**m(13, "sell", 0.5, 3000, "2025-01-06", "BTC-USDC"), "kind": "Cripto"},
+            {**m(14, "buy", 1, 0.1, "2025-01-07", "ETH-BTC"), "kind": "Cripto"},
+            {**m(15, "recompensa", 1, 10, "2025-01-08", "SOL-USDT"), "kind": "Cripto"},
+            {**m(16, "recompensa", 1, 10, "2025-01-09", "SOL-EUR"), "kind": "Cripto"}]
+    from cartera.irpf.cripto import saldos_fin_de_ano
     hechos = hechos_fiscales(movs, Mercado())
     saldos = [{"id": 1, "ano_origen": None, "cajon": "ganancias", "importe": 10.0}]
     salidas = [publicar(h) for h in hechos]
     salidas += [ejercicio(hechos, a, saldos) for a in (2010, 2023, 2024, 2025, 2027)]
+    salidas += [saldos_fin_de_ano(movs, 2025, Mercado(), hoy=h) for h in ("2026-01-02", "2025-06-01")]
     texto = " ".join(_textos(salidas)).lower()
     assert "sin año" in texto and "homogeneidad sin confirmar" in texto  # sí hay texto
     assert "sin tipo de convenio" in texto and "recuperable en origen" in texto
     assert "sin desglosar" in texto
+    assert "clasificación sin confirmar" in texto and "criptomonedas" in texto
+    assert "sin valor en euros de btc" in texto and "no ha terminado" in texto
     for verbo in VERBOS_DE_ORDEN:
         assert verbo not in texto, f"aparece «{verbo}»"
 

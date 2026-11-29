@@ -313,7 +313,8 @@ def goal_progress(goal, value, contributed_12m=None):
 # ha pasado con este dinero. Que no haya nada que contar un mes es una respuesta
 # perfectamente válida y no un fallo del diario.
 SIDE_TXT = {"buy": "Compra", "sell": "Venta", "div": "Dividendo", "gasto": "Gasto de custodia",
-            "traspaso_out": "Traspaso (salida)", "traspaso_in": "Traspaso (entrada)"}
+            "traspaso_out": "Traspaso (salida)", "traspaso_in": "Traspaso (entrada)",
+            "recompensa": "Recompensa (staking / airdrop)"}
 # Salto mínimo sobre el último máximo contado para que otro merezca una línea.
 HIGH_STEP = 0.10
 

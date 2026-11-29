@@ -988,6 +988,37 @@
       `<p class="mut small">${esc(h.fecha || "—")} · ${esc(h.ticker)}: ${
         h.retencion_estimada.importe == null ? "—" : eur(h.retencion_estimada.importe)} · ${
         esc(h.retencion_estimada.texto)} (${esc(h.retencion_estimada.etiqueta)})</p>`).join("");
+    // F5: las permutas de cripto del año, las recompensas (sin cajón hasta que
+    // se confirme su clasificación) y los saldos a 31-12 por custodio.
+    const cr = d.cripto || { permutas: [], recompensas: { lineas: [] }, saldos: [] };
+    const permutas = cr.permutas.map((p) => `<tr>
+      <td>${esc(p.fecha || "—")}</td>
+      <td>${qty(p.qty_entregada)} ${esc(p.entregado)} → ${qty(p.qty_recibida)} ${esc(p.recibido)}</td>
+      <td class="num">${p.valor == null ? "—" : eur(p.valor)}</td>
+      <td class="num">${p.resultado == null ? `<span class="mut small">${esc(p.why || "—")}</span>` : signed(p.resultado, " €")}</td></tr>`).join("");
+    const rc = cr.recompensas;
+    const recomp = rc.lineas.map((r) => `<tr>
+      <td>${esc(r.fecha || "—")}</td><td>${qty(r.qty)} ${esc(r.clave)}</td>
+      <td class="num">${r.importe == null ? `<span class="mut small">${esc(r.why || "—")}</span>` : eur(r.importe)}</td></tr>`).join("");
+    const saldosCr = (cr.saldos || []).map((x) => `<tr>
+      <td>${esc(x.moneda)}</td><td>${esc(x.custodio)}</td><td class="num">${qty(x.qty)}</td>
+      <td class="num">${x.valor_31_12 == null ? `<span class="mut small">${esc(x.why || "—")}</span>` : eur(x.valor_31_12)}</td>
+      <td class="num">${x.media_t4 == null ? "—" : eur(x.media_t4)}</td></tr>`).join("");
+    const lecturas = rc.lineas.length ? `<p class="mut small">${esc(rc.clasificacion)}. Base del ahorro
+      si es art. 25.2: ${rc.si_art_25_2.base_ahorro == null ? "—" : eur(rc.si_art_25_2.base_ahorro)} ·
+      si es art. 25.4: ${eur(rc.si_art_25_4.base_ahorro)} y ${rc.si_art_25_4.base_general == null ? "—"
+        : eur(rc.si_art_25_4.base_general)} en la base general.</p>` : "";
+    const criptoBlock = (permutas || recomp || saldosCr) ? `
+      <div class="ex-h" style="margin-top:14px">Criptomonedas · permutas, recompensas y saldos</div>
+      ${permutas ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Fecha</th>
+        <th>Entregado → recibido</th><th class="num">Valor</th><th class="num">Resultado</th></tr></thead>
+        <tbody>${permutas}</tbody></table></div>` : `<p class="mut small">Ninguna permuta en ${d.ano}.</p>`}
+      ${recomp ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Fecha</th>
+        <th>Recompensa</th><th class="num">Valor al recibirla</th></tr></thead>
+        <tbody>${recomp}</tbody></table></div>${lecturas}` : ""}
+      ${saldosCr ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Moneda</th>
+        <th>Custodio</th><th class="num">Saldo a 31-12</th><th class="num">Valor a 31-12</th>
+        <th class="num">Media 4.º trim.</th></tr></thead><tbody>${saldosCr}</tbody></table></div>` : ""}` : "";
     const aplicado = arr.aplicado.map((a) =>
       fila(`Saldo ${a.ano_origen == null ? "sin año" : a.ano_origen} (${esc(CAJON_ES[a.cajon])}) contra ${esc(CAJON_ES[a.contra])}`,
            "−" + eur(a.importe))).join("");
@@ -1038,6 +1069,7 @@
         <th>Origen → destino</th><th class="num">Coste trasladado</th><th>Antigüedad conservada</th>
         <th></th></tr></thead><tbody>${traspasos}</tbody></table></div>`
         : `<p class="mut small">Ninguno en ${d.ano}.</p>`}
+      ${criptoBlock}
       ${retenc ? `<div class="ex-h" style="margin-top:14px">Retención en reembolsos y ventas de ETF · estimación</div>${retenc}` : ""}
       <p class="mut small"><b>Esto no es asesoramiento fiscal.</b> Los cajones salen de este
         libro; la base y la cuota no conocen las rentas del ahorro de fuera de esta cartera ni
@@ -2125,15 +2157,19 @@
   function sideMode() {
     const side = $("f-side").value, div = side === "div", gasto = side === "gasto";
     const tr = side === "traspaso";
+    // Una recompensa (staking, airdrop) entra sin pagar nada: unidades y su
+    // valor de mercado del día, que será su coste fiscal. Sin comisión.
+    const rec = side === "recompensa";
     const importe = div || gasto;
     $("f-qty-lbl").textContent = div ? "Títulos (opcional)" : tr ? "Participaciones de origen" : "Cantidad";
-    $("f-price-lbl").textContent = importe ? "Importe" : tr ? "Valor liquidativo de origen (opcional)" : "Precio";
+    $("f-price-lbl").textContent = importe ? "Importe" : tr ? "Valor liquidativo de origen (opcional)"
+      : rec ? "Valor de mercado por unidad" : "Precio";
     $("f-price").required = !tr;
     $("f-dest").required = tr; $("f-dest-qty").required = tr; $("f-dest-nav").required = tr;
     $("f-fee-lbl").textContent = div ? "Retención total" : "Comisión";
     $("f-qty").required = !importe;
     $("f-qty").disabled = gasto;
-    $("f-fee").disabled = gasto || tr;
+    $("f-fee").disabled = gasto || tr || rec;
     $("f-qty").placeholder = div ? "déjalo vacío si sólo sabes el total" : gasto ? "—" : "10";
     $("f-fee").placeholder = div ? "o el desglose de abajo" : "0";
     $("f-price").placeholder = div ? "45.20" : gasto ? "12.00" : "450.20";

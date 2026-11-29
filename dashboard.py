@@ -57,6 +57,7 @@ from cartera.fiscal import simulate_sale as _simulate_sale
 # movimiento no depende de que haya un navegador delante. Aquí dentro siguen
 # siendo detalles internos, así que se reexportan con el guion bajo con el que
 # los llama el resto de este fichero.
+from cartera.irpf import cripto as _irpf_cripto
 from cartera.irpf.ejercicio import CAJONES as _IRPF_CAJONES
 from cartera.irpf.ejercicio import ejercicio as _irpf_ejercicio
 from cartera.irpf.lotes import hechos_fiscales as _hechos_fiscales
@@ -2028,6 +2029,11 @@ def _parse_upload(filename: str, data: bytes):
             note = (_des(str(row[cols["note"]])).strip() if "note" in cols and pd.notna(row[cols["note"]]) else "")
             if side == "gasto":
                 qty, fee = 0.0, 0.0            # convenio del gasto: importe en «precio»
+            if side == "recompensa":
+                motivo = _motivo_no_recompensa(kind)
+                if motivo:
+                    raise ValueError(motivo)
+                kind, fee = "Cripto", 0.0      # el lado dice que es cripto
             if qty is None or price is None:
                 errors.append(f"fila {int(i) + 2}: falta cantidad o precio")
                 continue
@@ -2093,11 +2099,29 @@ class _Market:
     def last_price(self, ticker):
         return _last_price(ticker)
 
+    def price_series(self, ticker):
+        # Opcional en el contrato: solo lo pide el saldo a 31-12 de la cripto
+        # (`cartera.irpf.cripto`), que necesita el cierre de una fecha pasada.
+        return _close_series(ticker)
+
+
+def _vista_cartera(movs):
+    """El libro como lo lee la vista de cartera.
+
+    Una recompensa de cripto (staking, airdrop) suma unidades a su valor de
+    mercado del día, que es justo lo que hace una adquisición sin comisión.
+    `compute()` no la conoce y la leería como una transmisión, así que aquí se
+    le presenta como `buy`. El libro guardado no cambia y el FIFO fiscal la
+    sigue leyendo como recompensa.
+    """
+    return [dict(m, side="buy", fee=0.0) if m.get("side") == "recompensa" else m
+            for m in movs]
+
 
 def _positions(movs):
     """Posiciones valoradas. La aritmética vive en `cartera.positions`; aquí
     sólo queda el cable que le enchufa este panel como fuente de mercado."""
-    return _compute_positions(movs, _Market())
+    return _compute_positions(_vista_cartera(movs), _Market())
 
 
 def _cartera_payload():
@@ -2257,6 +2281,18 @@ def _desglose_dividendo(d, side, fee, cur=None):
     return val, fee
 
 
+def _motivo_no_recompensa(kind):
+    """Por qué un movimiento no puede ser recompensa, o None.
+
+    Staking y airdrop solo existen en criptomonedas (F5). En otro valor, la
+    misma fila sería un dividendo o una ampliación liberada, que tienen sus
+    propias reglas.
+    """
+    if kind not in ("", "Cripto"):
+        return "una recompensa (staking o airdrop) solo se apunta en una criptomoneda"
+    return None
+
+
 @app.route("/api/cartera", methods=["POST"])
 def api_cartera_add():
     d = request.get_json(force=True, silent=True) or {}
@@ -2295,6 +2331,14 @@ def api_cartera_add():
         if sym:
             tk, kind, name = sym, (kind or kd), (name or rn)
     kind = _instrument_kind(tk, kind)                     # the symbol decides the type
+    if side == "recompensa":
+        motivo = _motivo_no_recompensa(kind)
+        if motivo:
+            return jsonify({"error": motivo}), 400
+        # Un tipo desconocido (un CSV no lo trae) lo dice el propio lado: una
+        # recompensa solo existe en cripto, y sin `Cripto` el FIFO fiscal no
+        # la llevaría a la cola de su moneda.
+        kind, fee = "Cripto", 0.0
     with _cartera_conn() as c:
         c.execute("INSERT INTO movements(date,ticker,name,kind,side,quantity,price,fee,note,"
                   "div_pais,ret_origen,ret_es) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -3214,6 +3258,11 @@ def api_cartera_edit(mid):
         lado = upd.get("side", cur["side"])
         if lado == "gasto":
             upd["quantity"], upd["fee"] = 0.0, 0.0
+        if lado == "recompensa":
+            motivo = _motivo_no_recompensa(upd.get("kind", cur["kind"]) or "")
+            if motivo:
+                return jsonify({"error": motivo}), 400
+            upd["kind"], upd["fee"] = "Cripto", 0.0
         if lado != cur["side"] or any(k in d for k in ("div_pais", "ret_origen", "ret_es")) \
                 or ("fee" in upd and lado == "div"):
             try:
@@ -3547,9 +3596,9 @@ def _realized_this_year(movs, year):
     corte = f"{year}-01-01"
     previos = [m for m in movs if (m.get("date") or "") and m["date"] < corte]
     mkt = _Market()
-    total = sum(p["realized_fifo"] for p in _compute_positions(movs, mkt)
+    total = sum(p["realized_fifo"] for p in _compute_positions(_vista_cartera(movs), mkt)
                 if p["realized_fifo"] is not None)
-    antes = sum(p["realized_fifo"] for p in _compute_positions(previos, mkt)
+    antes = sum(p["realized_fifo"] for p in _compute_positions(_vista_cartera(previos), mkt)
                 if p["realized_fifo"] is not None) if previos else 0.0
     return round(total - antes, 2)
 
@@ -3663,6 +3712,13 @@ def api_cartera_irpf_ejercicio():
     # `hoy` decide qué ventanas de la pérdida diferida (R7) siguen abiertas.
     e = _irpf_ejercicio(hechos, ano, saldos,
                         hoy=str(pd.Timestamp.today().normalize())[:10])
+    # Saldos de cripto a 31-12 por custodio (F5), para los modelos 720/721 de
+    # F6. El custodio sale del `source_id`, que la carga del libro no trae.
+    with _cartera_conn() as c:
+        origen = dict(c.execute("SELECT id, source_id FROM movements"))
+    e["cripto"]["saldos"] = _irpf_cripto.saldos_fin_de_ano(
+        [dict(m, source_id=origen.get(m["id"])) for m in movs], ano, _Market(),
+        hoy=str(pd.Timestamp.today().normalize())[:10])
     del_ano = [_hecho_publico(h) for h in hechos if h.get("ano") == ano]
     return _json_response({
         **e,

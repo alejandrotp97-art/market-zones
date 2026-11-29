@@ -60,6 +60,7 @@ import datetime
 
 from ..parsing import FAR_FUTURE, instrument_kind, ordenar_libro, symbol_isin
 from ..positions import fx_lookup
+from . import cripto as _cripto
 from .normativa import PARAMETROS
 from .traspasos import TEXTO_TRASPASO, retencion_estimada
 
@@ -182,6 +183,7 @@ def hechos_fiscales(movs, market) -> list[dict]:
     tickers = {m["ticker"] for m in movs}
     market.warm(tickers)
     ccy, fx_on = fx_lookup(market, tickers)
+    eur = _cripto.euros_por(market)
 
     colas: dict[str, list[dict]] = {}
     # Pérdidas con parte sin cubrir y la ventana aún abierta hacia delante.
@@ -200,6 +202,13 @@ def hechos_fiscales(movs, market) -> list[dict]:
         fee = float(m["fee"] or 0.0)
         fecha = m["date"] or ""
         rate = fx_on(ccy.get(t), fecha)
+        # Cripto (F5): la cola es la de la MONEDA, no la del par, y un par se
+        # valora por los euros de su moneda de pago (`cripto.interpretar`).
+        cr = _cripto.interpretar(m, eur) if _cripto.es_cripto(m) else None
+        if cr is not None:
+            clave, homog = cr["base"], _cripto.HOMOGENEIDAD
+            if cr["quote"] is not None:
+                rate = cr["rate"]
         base = {"fecha": fecha or None, "ano": _ano(fecha), "clave": clave,
                 "ticker": t, "homogeneidad": homog, "id_movimiento": m["id"]}
 
@@ -238,6 +247,28 @@ def hechos_fiscales(movs, market) -> list[dict]:
             continue
 
         cola = colas.setdefault(clave, [])
+        if m["side"] == "recompensa":
+            # Staking o airdrop: se adquiere al valor de mercado del día de la
+            # recepción, que es su coste. El ingreso va aparte, sin cajón,
+            # hasta que se confirme su clasificación (plan §6.1).
+            imp = None if rate is None else q * px * rate
+            cola.append(_lote(q, None if rate is None else px * rate, fecha, t, m["id"]))
+            hechos.append({**base, "tipo": "recompensa", "qty": q, "importe": imp,
+                           "clasificacion": _cripto.CLASIFICACION,
+                           "why": None if imp is not None else
+                           ((cr and cr["why"]) or "sin tipo de cambio en la fecha de la recompensa")})
+            continue
+        if m["side"] == "buy" and cr is not None and cr["permuta"]:
+            # Permuta (R12): se transmiten qty·precio unidades de la moneda de
+            # pago, con la comisión como gasto de esa transmisión, y la moneda
+            # recibida nace al mismo valor en euros, sin la comisión.
+            qb = dict(base, clave=cr["quote"])
+            h = _transmitir(colas.setdefault(cr["quote"], []), qb, q * px, 1.0, fee, rate,
+                            m.get("kind"), abiertas, r7=False, why_rate=cr["why"])
+            h["permuta"] = _info_permuta(cr["quote"], q * px, cr["base"], q, q * px, rate)
+            hechos.append(h)
+            cola.append(_lote(q, None if rate is None else px * rate, fecha, t, m["id"]))
+            continue
         if m["side"] == "traspaso_out":
             _salida_traspaso(m, cola, base, q, transito, hechos)
             continue
@@ -264,75 +295,106 @@ def hechos_fiscales(movs, market) -> list[dict]:
                         p["qty"] -= k
             continue
 
-        # Transmisión. Igual que en `compute()`: nunca más títulos de los que
-        # hay; lo que sobra se apunta como sobrevendido, que es un error de
-        # datos y deja el resultado sin calcular.
-        held = sum(l["qty"] for l in cola)
-        sell = min(q, held) if held > _EPS else 0.0
-        gastados, coste, sin_coste, integradas = [], 0.0, False, []
-        left = sell
-        while left > 1e-12 and cola:
-            lote = cola[0]
-            take = min(left, lote["qty"])
-            if lote["unit"] is None:
-                sin_coste = True
-            else:
-                coste += take * lote["unit"]
-            gastados.append({"qty": take, "fecha": lote["fecha"], "ticker": lote["ticker"],
-                             "coste": (None if lote["unit"] is None else take * lote["unit"])})
-            # Lo diferido viaja con el lote: sale en la proporción de títulos
-            # que salen de él.
-            frac = take / lote["qty"]
-            for e in lote["diferidas"]:
-                parte = e["importe"] * frac
-                e["importe"] -= parte
-                integradas.append({"importe": parte, "qty": take,
-                                   "id_origen": e["id_origen"],
-                                   "fecha_origen": e["fecha_origen"],
-                                   "lote": {"id_movimiento": lote["id"],
-                                            "fecha": lote["fecha"],
-                                            "ticker": lote["ticker"]}})
-            lote["qty"] -= take
-            lote["libre"] = min(lote["libre"], lote["qty"])
-            left -= take
-            if lote["qty"] <= 1e-12:
-                cola.pop(0)
-
-        importe = (sell * px - fee) * rate if rate is not None else None
-        sobrevendido = q - sell
-        why = ("transmisión sin títulos suficientes en el libro" if sobrevendido > _EPS else
-               "sin tipo de cambio en la fecha de la transmisión" if rate is None else
-               "un lote sin tipo de cambio en su fecha de adquisición" if sin_coste else None)
-        coste_out = None if (sin_coste or sobrevendido > _EPS) else coste
-        resultado = (importe - coste_out) if (why is None) else None
-        integrado = sum(i["importe"] for i in integradas)
-        h = {**base, "tipo": "transmision", "qty": sell,
-             "sobrevendido": sobrevendido, "lotes": gastados,
-             "coste": coste_out, "importe": importe, "resultado": resultado,
-             "computable": None if resultado is None else resultado + integrado,
-             "perdida_diferida": None, "perdida_integrada": integradas,
-             "ventana_hasta": None, "why": why,
-             "retencion_estimada": retencion_estimada(t, m.get("kind"), resultado)}
+        h = _transmitir(cola, base, q, px, fee, rate, m.get("kind"), abiertas,
+                        r7=cr is None, why_rate=cr and cr["why"])
         hechos.append(h)
-        v = ventana(fecha, cotiza(t, m.get("kind"))) if (
-            resultado is not None and resultado < -_EPS and sell > _EPS) else None
-        if v is not None:
-            h["ventana_hasta"] = v[1]
-            por_titulo, falta = resultado / sell, sell
-            # Hacia atrás: lo adquirido en la ventana que sigue en la cola.
-            for lote in cola:
-                if falta <= _EPS:
-                    break
-                if lote["fecha"] and v[0] <= lote["fecha"][:10] and lote["libre"] > _EPS:
-                    k = min(falta, lote["libre"])
-                    _diferir(h, lote, k, por_titulo)
-                    falta -= k
-            if falta > _EPS:
-                abiertas.setdefault(clave, []).append(
-                    {"hecho": h, "qty": falta, "por_titulo": por_titulo, "hasta": v[1]})
+        if cr is not None and cr["permuta"]:
+            # Lo recibido a cambio: qty·precio unidades de la moneda de pago, a
+            # su valor en euros del día.
+            h["permuta"] = _info_permuta(cr["base"], q, cr["quote"], q * px, q * px, rate)
+            colas.setdefault(cr["quote"], []).append(
+                _lote(q * px, rate, fecha, t, m["id"]))
     for t in transito.values():
         t["hecho"]["why"] = t["hecho"]["why"] or "traspaso sin entrada enlazada"
     return hechos
+
+
+def _lote(qty, unit, fecha, ticker, id_):
+    return {"qty": qty, "unit": unit, "fecha": fecha or None, "ticker": ticker,
+            "id": id_, "libre": qty, "diferidas": []}
+
+
+def _info_permuta(entregado, qty_e, recibido, qty_r, valor_q, rate):
+    """Las dos patas de la permuta (R12), con su valor en euros o None."""
+    return {"entregado": entregado, "qty_entregada": qty_e, "recibido": recibido,
+            "qty_recibida": qty_r, "valor": None if rate is None else valor_q * rate}
+
+
+def _transmitir(cola, base, q, px, fee, rate, kind, abiertas, r7=True, why_rate=None):
+    """Una transmisión: gasta lotes de `cola` en orden FIFO y devuelve el hecho.
+
+    `r7=False` no aplica la pérdida diferida (R7): así va la cripto, porque
+    la aplicación del art. 33.5 a criptomonedas no tiene doctrina verificada
+    (plan §6.3). `why_rate` sustituye al motivo genérico cuando falta el cambio.
+    """
+    t, fecha, clave = base["ticker"], base["fecha"] or "", base["clave"]
+    # Transmisión. Igual que en `compute()`: nunca más títulos de los que
+    # hay; lo que sobra se apunta como sobrevendido, que es un error de
+    # datos y deja el resultado sin calcular.
+    held = sum(l["qty"] for l in cola)
+    sell = min(q, held) if held > _EPS else 0.0
+    gastados, coste, sin_coste, integradas = [], 0.0, False, []
+    left = sell
+    while left > 1e-12 and cola:
+        lote = cola[0]
+        take = min(left, lote["qty"])
+        if lote["unit"] is None:
+            sin_coste = True
+        else:
+            coste += take * lote["unit"]
+        gastados.append({"qty": take, "fecha": lote["fecha"], "ticker": lote["ticker"],
+                         "coste": (None if lote["unit"] is None else take * lote["unit"])})
+        # Lo diferido viaja con el lote: sale en la proporción de títulos
+        # que salen de él.
+        frac = take / lote["qty"]
+        for e in lote["diferidas"]:
+            parte = e["importe"] * frac
+            e["importe"] -= parte
+            integradas.append({"importe": parte, "qty": take,
+                               "id_origen": e["id_origen"],
+                               "fecha_origen": e["fecha_origen"],
+                               "lote": {"id_movimiento": lote["id"],
+                                        "fecha": lote["fecha"],
+                                        "ticker": lote["ticker"]}})
+        lote["qty"] -= take
+        lote["libre"] = min(lote["libre"], lote["qty"])
+        left -= take
+        if lote["qty"] <= 1e-12:
+            cola.pop(0)
+
+    importe = (sell * px - fee) * rate if rate is not None else None
+    sobrevendido = q - sell
+    why = ("transmisión sin títulos suficientes en el libro" if sobrevendido > _EPS else
+           (why_rate or "sin tipo de cambio en la fecha de la transmisión")
+           if rate is None else
+           "un lote sin tipo de cambio en su fecha de adquisición" if sin_coste else None)
+    coste_out = None if (sin_coste or sobrevendido > _EPS) else coste
+    resultado = (importe - coste_out) if (why is None) else None
+    integrado = sum(i["importe"] for i in integradas)
+    h = {**base, "tipo": "transmision", "qty": sell,
+         "sobrevendido": sobrevendido, "lotes": gastados,
+         "coste": coste_out, "importe": importe, "resultado": resultado,
+         "computable": None if resultado is None else resultado + integrado,
+         "perdida_diferida": None, "perdida_integrada": integradas,
+         "ventana_hasta": None, "why": why,
+         "retencion_estimada": retencion_estimada(t, kind, resultado)}
+    v = ventana(fecha, cotiza(t, kind)) if (
+        r7 and resultado is not None and resultado < -_EPS and sell > _EPS) else None
+    if v is not None:
+        h["ventana_hasta"] = v[1]
+        por_titulo, falta = resultado / sell, sell
+        # Hacia atrás: lo adquirido en la ventana que sigue en la cola.
+        for lote in cola:
+            if falta <= _EPS:
+                break
+            if lote["fecha"] and v[0] <= lote["fecha"][:10] and lote["libre"] > _EPS:
+                k = min(falta, lote["libre"])
+                _diferir(h, lote, k, por_titulo)
+                falta -= k
+        if falta > _EPS:
+            abiertas.setdefault(clave, []).append(
+                {"hecho": h, "qty": falta, "por_titulo": por_titulo, "hasta": v[1]})
+    return h
 
 
 def _salida_traspaso(m, cola, base, q, transito, hechos):

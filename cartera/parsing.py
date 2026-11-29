@@ -202,6 +202,10 @@ _SIDE_CODES = {"c": "buy", "b": "buy", "+": "buy",
 _TRASPASO_CODES = {"traspaso_out": "traspaso_out", "traspaso_in": "traspaso_in",
                    "traspaso_salida": "traspaso_out", "traspaso_entrada": "traspaso_in"}
 TRASPASO_SIDES = ("traspaso_out", "traspaso_in")
+# Staking o airdrop de una criptomoneda (F5): suma unidades sin que se pague
+# nada. También solo por su código exacto: «staking» o «airdrop» sueltas se han
+# leído siempre por el signo, y reinterpretar ficheros ya importados no toca.
+_RECOMPENSA_CODES = {"recompensa": "recompensa"}
 
 
 def signo_titulos(side) -> int:
@@ -213,7 +217,7 @@ def signo_titulos(side) -> int:
     """
     if side in ("div", "gasto"):
         return 0
-    return 1 if side in ("buy", "traspaso_in") else -1
+    return 1 if side in ("buy", "traspaso_in", "recompensa") else -1
 
 
 def ordenar_libro(movs):
@@ -241,7 +245,7 @@ def ordenar_libro(movs):
 def norm_side(v, qty=None):
     """Dirección del movimiento: código exacto, palabras enteras, signo, y compra.
 
-    Devuelve "buy", "sell", "div" o "gasto". El vocabulario desconocido cae al SIGNO de
+    Devuelve "buy", "sell", "div", "gasto", una pata de traspaso o "recompensa". El vocabulario desconocido cae al SIGNO de
     la cantidad y no a una suposición a partir de la primera letra: equivocarse
     aquí invierte una operación en silencio.
 
@@ -258,6 +262,8 @@ def norm_side(v, qty=None):
         return _SIDE_CODES[s]
     if s in _TRASPASO_CODES:
         return _TRASPASO_CODES[s]
+    if s in _RECOMPENSA_CODES:
+        return _RECOMPENSA_CODES[s]
     words = set(re.findall(r"[a-z]+", s))
     for side in ("div", "gasto", "sell", "buy"):       # renta > gasto > venta > compra
         if words & _SIDE_WORDS[side]:
@@ -269,7 +275,8 @@ def norm_side(v, qty=None):
 # completa, nunca un código de una letra: una "d" suelta en una hoja de cálculo
 # está a un dedazo de ser otra cosa.
 SIDE_ES = {"buy": "compra", "sell": "venta", "div": "dividendo", "gasto": "gasto",
-           "traspaso_out": "traspaso_salida", "traspaso_in": "traspaso_entrada"}
+           "traspaso_out": "traspaso_salida", "traspaso_in": "traspaso_entrada",
+           "recompensa": "recompensa"}
 
 # El país de un dividendo: ISO 3166-1 alfa-2, que es lo que usan el modelo 100
 # y los convenios. Un nombre («Estados Unidos») no se traduce: adivinarlo es

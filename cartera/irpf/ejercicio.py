@@ -50,6 +50,7 @@ cuenta; la de origen alimenta la deducción por doble imposición (R11).
 """
 from __future__ import annotations
 
+from . import cripto as _cripto
 from . import dividendos as _dividendos
 from .normativa import PARAMETROS, cuota_ahorro
 from .traspasos import traspasos_del_ano
@@ -113,7 +114,10 @@ def saldos_del_ano(hechos, ano):
     for h in hechos:
         # Un traspaso entre IIC (art. 94) no es renta de ningún cajón: no hay
         # transmisión. Se lista aparte, en `traspasos`.
-        if h.get("ano") != ano or h["tipo"] == "traspaso":
+        # Una recompensa de cripto (F5) tampoco suma: su clasificación (art.
+        # 25.2 ahorro o 25.4 general) está sin confirmar, y sumarla a un cajón
+        # daría por resuelta una duda abierta. Se enseña aparte, en `cripto`.
+        if h.get("ano") != ano or h["tipo"] in ("traspaso", "recompensa"):
             continue
         b = out[_cajon(h)]
         if h["tipo"] == "gasto":
@@ -250,6 +254,7 @@ def ejercicio(hechos, ano, saldos=(), hoy=None):
     if any(t["why"] for t in out["traspasos"]):
         out["avisos"].append("Hay traspasos sin enlazar o sin coste completo: el coste "
                              "que hereda el destino no es exacto.")
+    _con_cripto(out, hechos, ano, saldos, hoy)
     out["diferidas"] = diferidas(hechos, ano, hoy)
     if out["diferidas"]["provisionales"]:
         out["avisos"].append("Hay pérdidas de este ejercicio con la ventana de valores "
@@ -262,6 +267,48 @@ def ejercicio(hechos, ano, saldos=(), hoy=None):
         out["avisos"].append("Homogeneidad sin confirmar en " + ", ".join(sin_isin)
                              + ": sin ISIN, cada símbolo lleva su propia cola FIFO.")
     return out
+
+
+def _con_cripto(out, hechos, ano, saldos, hoy):
+    """Añade el bloque «Criptomonedas» (F5): permutas y recompensas del año.
+
+    Las recompensas no integran la base mientras su clasificación siga sin
+    confirmar. Para que se vea qué está en juego, se enseña la base del ahorro
+    con cada lectura: art. 25.2 (rendimiento del capital mobiliario, cajón de
+    rendimientos del ahorro) o art. 25.4 (base general, que este panel no ve).
+    """
+    c = _cripto.del_ano(hechos, ano)
+    rec = c["recompensas"]
+    base = out["estimacion"]["base_liquidable"]["total"]
+    alt = None
+    if rec["lineas"] and not rec["sin_valor"]:
+        # La lectura del 25.2: las mismas recompensas como rendimiento del
+        # ahorro, sin retención y sin país extranjero, y el ejercicio de nuevo.
+        como_rend = [dict(h, tipo="dividendo", bruto=h["importe"], retencion=0.0,
+                          gastos=0.0, rendimiento=h["importe"], cobrado=h["importe"],
+                          pais="ES", ret_origen=0.0, ret_es=0.0, why_desglose=None)
+                     if h["tipo"] == "recompensa" else h for h in hechos]
+        alt = ejercicio(como_rend, ano, saldos, hoy)["estimacion"]["base_liquidable"]["total"]
+    why = (None if not rec["sin_valor"] else
+           "hay recompensas sin valor en euros: la base con cada lectura no se puede saber")
+    rec["si_art_25_2"] = {"base_ahorro": alt if rec["lineas"] else base, "why": why}
+    rec["si_art_25_4"] = {"base_ahorro": base,
+                          "base_general": None if rec["sin_valor"] else rec["total"],
+                          "why": why}
+    out["cripto"] = c
+    hay = any(h.get("homogeneidad") == _cripto.HOMOGENEIDAD for h in hechos
+              if h.get("ano") is not None and h["ano"] <= ano)
+    if hay:
+        out["supuestos"].extend(_cripto.SUPUESTOS)
+    if rec["lineas"]:
+        out["avisos"].append("Recompensas de criptomonedas con " + _cripto.CLASIFICACION
+                             + ": no integran la base hasta que se confirme.")
+    # Una permuta sin valor ya deja el ejercicio incompleto (es una transmisión
+    # sin valor del cajón de ganancias). Una recompensa sin valor no toca la
+    # base mientras no integre ninguna, así que solo se avisa.
+    if rec["sin_valor"]:
+        out["avisos"].append(f"{rec['sin_valor']} recompensa(s) de criptomonedas sin valor "
+                             "en euros: su importe no se conoce.")
 
 
 def _con_dividendos(out, hechos, ano):

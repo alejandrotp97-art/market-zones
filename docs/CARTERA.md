@@ -623,6 +623,34 @@ Reglas y fuentes en `docs/PLAN_FISCALIDAD.md` (R2–R5 y R7).
   nunca de una pérdida (RIRPF art. 96-97; LIRPF art. 101.6). Venta de un ETF:
   sin retención (RIRPF art. 75.3 j). Otros valores: null, no modelado. Un
   traspaso: sin retención.
+- **Cripto como permuta (R12, art. 37.1 h; F5, `cartera/irpf/cripto.py`).**
+  El libro guardado NO cambia: OKX sigue apuntando el par (`BTC-USDC`) como un
+  movimiento, y es el motor fiscal el que lo lee al vuelo. Adquirir `BASE-QUOTE`
+  con QUOTE cripto es transmitir `cantidad × precio` de QUOTE y adquirir la
+  BASE; transmitirla es lo contrario. Una cola FIFO por criptomoneda, no por
+  par: `BTC-USDC` y `BTC-EUR` comparten la de BTC (`homogeneidad:
+  criptomoneda`). EUR y USD son fiat: sin cola, el par es una adquisición o
+  transmisión corriente. Las estables (USDC, USDT…) son criptomonedas con su
+  cola, valoradas al EUR/USD del día (supuesto: paridad 1:1). Otra cripto como
+  moneda de pago (`ETH-BTC`) no tiene valor en euros: null con su motivo.
+  - **Comisión**: gasto de la transmisión (art. 35). `okx.py` guarda solo su
+    equivalente en la moneda de pago, sin decir de qué moneda salió, así que
+    la cantidad de la cola no se reduce (laguna conocida, la misma que la vista
+    de cartera).
+  - **R7 no se aplica a cripto**: no hay doctrina verificada sobre el art. 33.5
+    en criptomonedas (plan §6.3); va en `supuestos`.
+  - **Recompensa** (`side = recompensa`, staking o airdrop; manual o CSV con
+    el código exacto `recompensa`): suma unidades y su coste es el valor de
+    mercado del día. Solo en cripto (otro tipo → 400). En el ejercicio NO suma
+    a ningún cajón: `cripto.recompensas` la enseña con «clasificación sin
+    confirmar (art. 25.2 o 25.4; consulta DGT V1766-22 no verificada)» y la base
+    del ahorro con cada lectura (`si_art_25_2`, `si_art_25_4`). En la vista de
+    cartera entra como una adquisición sin comisión (`_vista_cartera`).
+  - **Saldos a 31-12 por custodio** (`cripto.saldos`): «OKX» si el
+    `source_id` empieza por `okx:`, si no «sin custodio»; cantidad, valor al
+    último cierre de `MONEDA-EUR` en o antes del 31-12 y media del 4.º
+    trimestre. Sin precio o con el año sin terminar: null con su motivo. Es la
+    entrada de F6 (720/721), que aquí no se calcula.
 - **Lo exacto y lo estimado, separados**: los cajones salen del libro; la base
   liquidable y la cuota van bajo `estimacion`, etiquetadas.
 - **`null` no es cero.** Un hecho sin cambio en euros, o sin fecha, deja el
@@ -705,6 +733,8 @@ Ordenados por lo que aportarían a quien tiene dinero dentro.
 | `tests/test_irpf_dividendos_api.py` | 12 | migración aditiva, alta, edición, CSV y bloque del ejercicio |
 | `tests/test_irpf_traspasos.py` | 12 | traspaso entre IIC: lotes por fecha original, coste trasladado, R7 que viaja, retención |
 | `tests/test_irpf_traspasos_api.py` | 14 | alta, validación (ETF, no fondo, extranjero, de más), CSV, alertas, ejercicio |
+| `tests/test_irpf_cripto.py` | 20 | permuta en dos transmisiones, cola por moneda, comisión, R7 fuera, recompensa, saldos, compute() y okx.py sin cambios |
+| `tests/test_irpf_cripto_api.py` | 4 | alta y CSV de una recompensa, rechazo fuera de cripto, bloque del ejercicio |
 | `tests/test_cartera_backup.py` | 18 | copia, verificación, rotación |
 | `tests/test_geo.py` | 18 | transparencia por país |
 | `tests/test_instrument_name.py` | 16 | identidad del instrumento |

@@ -30,7 +30,7 @@ El detalle normativo (reglas R1–R17, invariantes §3, fases §4) está en `doc
 | T3 | S0, S3 | delegado (contexto) | hecho (21 tests de recompra + 5 de los avisos de L7) | ver git log |
 | T4 | S0, S4 | delegado (contexto) | hecho (29 tests + 2 de etiquetas) | ver git log |
 | T5 | S0, S5 | delegado (contexto) | hecho (26 tests) | ver git log |
-| T6 | S0, S6 | delegado (contexto) | pendiente | |
+| T6 | S0, S6 | delegado (contexto) | hecho | ver git log |
 | T7 | S0, S7 | delegado (contexto) | pendiente | |
 | T8 | S0, S8 | delegado (contexto) | pendiente | |
 | T9 | S0, S9 | delegado (contexto) | pendiente | |
@@ -51,3 +51,4 @@ Ruta: el padre escribe T1. De T2 en adelante va un escritor acotado por tarea, e
 - **L10** T4 hecho. Columnas nuevas `div_pais`, `ret_origen` y `ret_es`, y `side = gasto` (cantidad 0, importe en `price`). Convenios verificados en el BOE: US 15 %, DE 15 %, FR 15 %, GB 10 %, NL 15 % y CH 15 %. Irlanda queda sin tipo. Supuesto: el tipo medio usa la cuota íntegra del ahorro, cuando el art. 80.2 dice cuota líquida. La exportación CSV gana 3 columnas, y la cabecera antigua se sigue reconociendo.
 - **L11** Evaluación nativa de `bc15767..870cd4c`: alto y review_due. Se deja pendiente junto con la de T3, por el mismo motivo (el revisor no tiene créditos). Cuando vuelvan, una sola revisión cubrirá el tramo desde `bc15767`.
 - **L12** T5 hecho. Un traspaso son dos movimientos, `traspaso_out` y `traspaso_in`, unidos por `traspaso_id`. Las reglas `parsing.signo_titulos` y `parsing.ordenar_libro` las comparten compute(), el FIFO fiscal, las alertas y dashboard; cambia código que ya usan las vistas existentes (riesgo 3). Los lotes de compute() llevan ahora un 4.º elemento, el id. Lagunas: los fondos `0P` no tienen ISIN, así que el aviso de fondo extranjero solo sale si hay ISIN; el simulador sigue mirando solo las compras.
+- **L13** T6 hecho, sin reescribir datos guardados: el motor fiscal lee cada par de OKX como permuta. USDC y USDT tienen cola propia y se valoran a la par con el cambio EUR/USD. La comisión no reduce cantidades, porque okx.py no guarda en qué moneda se cobró. `recompensa` no se suma a ningún cajón hasta confirmar si va al art. 25.2 o al 25.4. Laguna: en la vista de cartera, una recompensa cuenta como dinero aportado (`_vista_cartera`), y eso distorsiona la rentabilidad TWR. Las cifras reales de los ejercicios con OKX cambiarán.

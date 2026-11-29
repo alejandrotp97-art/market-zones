@@ -35,7 +35,8 @@
   const KINDCOL = { ETF: "#4a90d9", ETC: "#b0873f", Fondo: "#8a63d2", "Acción": "#3fae6b", "Índice": "#d99a2b", Cripto: "#e0952b", Divisa: "#7c828e", Futuro: "#7c828e" };
   const kbadge = (k) => k ? `<span class="kbadge" style="background:${KINDCOL[k] || "#7c828e"}">${esc(k)}</span>` : "";
   const SIDE_ES = { buy: "Compra", sell: "Venta", div: "Dividendo", gasto: "Gasto",
-    traspaso_out: "Traspaso (salida)", traspaso_in: "Traspaso (entrada)" };
+    traspaso_out: "Traspaso (salida)", traspaso_in: "Traspaso (entrada)",
+    recompensa: "Recompensa" };
   const assetCell = (ticker, name, kind) => name
     ? `<span class="a-name">${esc(name)}</span> ${kbadge(kind)}<div class="a-sym">${esc(ticker)}</div>`
     : `<span class="a-name a-mono">${esc(ticker)}</span> ${kbadge(kind)}`;
