@@ -66,8 +66,9 @@ China M2 = 53,962 USD bn (≈ half of the 108,510 USD bn five-economy total).
 **0/9 cells pass → verdict: context-only.**
 
 - `GLB_CN` (current FX): best SPX, IC IS +0.069 / OOS +0.154, placebo p 0.355.
-  Adding China DILUTES the dollar effect seen in `gate_m2.md` (China's yuan is
-  managed, so its USD value moves less with the dollar).
+  Weaker than the ex-China result in `gate_m2.md`, but NOT comparable one to one:
+  this test uses 12-month changes, that one 3-month. Possible reading (unproven):
+  the managed yuan moves less with the dollar and dilutes the FX effect.
 - `GLB_CN_CFX` (money only): positive IS (+0.12…+0.34), negative OOS on all
   three assets. Global money growth alone does not predict since 2020.
 - `CN_IMPULSE`: the only predictor with the SAME positive sign IS and OOS on all
