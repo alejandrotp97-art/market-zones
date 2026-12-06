@@ -94,7 +94,7 @@ def _net(data) -> tuple[list[str], list[float]]:
         tga = _asof(data["WTREGEN"], d)
         rrp = _asof(data["RRPONTSYD"], d)
         out.append(None if tga is None else (walcl - tga - (rrp or 0.0) * 1e3) / 1e3)
-    keep = [(d, v) for d, v in zip(grid, out) if v is not None]
+    keep = [(d, v) for d, v in zip(grid, out, strict=True) if v is not None]
     if len(keep) < 14:
         raise LiquidityError("Faltan semanas para calcular la liquidez neta")
     return [d for d, _ in keep], [v for _, v in keep]
@@ -191,7 +191,7 @@ def _china(data) -> dict | None:
         out["m2_as_of"] = m2[-1][0]
     c = data.get("CRDQCNAPABIS")
     if c and len(c) >= 9:
-        g = lambda i: math.log(c[i][1] / c[i - 4][1])  # noqa: E731
+        g = lambda i: math.log(c[i][1] / c[i - 4][1])
         out["impulse"] = g(len(c) - 1) - g(len(c) - 5)
         out["impulse_as_of"] = c[-1][0]
     if not out:
@@ -228,7 +228,7 @@ def compute(data: dict, now: float | None = None) -> dict:
         "net": {"value_bn": net[-1], "as_of": grid[-1],
                 "chg_4w_bn": net[-1] - net[-5], "chg_13w_bn": net[-1] - net[-14],
                 "chg_13w_pct": cur,
-                "history": [[d, v] for d, v in zip(grid[-HISTORY_WEEKS:], net[-HISTORY_WEEKS:])]},
+                "history": [[d, v] for d, v in zip(grid[-HISTORY_WEEKS:], net[-HISTORY_WEEKS:], strict=True)]},
         "regime": {"key": key, "label": REGIMES[key], "reason": reason, "pct_rank": pct_rank},
         "tension": tension,
         "actors": _actors(data, grid),
