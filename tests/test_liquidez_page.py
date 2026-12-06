@@ -52,3 +52,21 @@ def test_el_panel_de_activos_muestra_la_liquidez_como_contexto():
     assert "loadLiquidityContext()" in js and "label.textContent = d.regime.label" in js
     # en la exportación estática no hay servidor: no se pide
     assert "if (STATIC) apply(window.__ZONES__);" in js
+
+
+def test_la_pagina_de_regimen_tambien_lleva_la_tarjeta():
+    h = D.app.test_client().get("/regime").get_data(as_text=True)
+    assert 'id="liquidez-card"' in h
+    for gancho in set(re.findall(r'\$\("([^"]+)"\)', _js())):
+        assert f'id="{gancho}"' in h, gancho
+    assert re.search(r'<script src="[^"]*liquidez\.js[^"]*"', h)
+    assert re.search(r'<link rel="stylesheet" href="[^"]*liquidez\.css[^"]*"', h)
+    # va después de los tres bloques de la señal y antes de la historia
+    assert h.index('id="invalidation"') < h.index('id="liquidez-card"') < h.index('id="chart"')
+
+
+def test_la_hoja_no_depende_de_los_colores_del_ciclo():
+    with open(os.path.join(ROOT, "static", "liquidez.css"), encoding="utf-8") as f:
+        css = f.read()
+    # /regime no carga ciclo.css: la hoja define sus propios colores
+    assert "--ph-" not in css and "--liq-in:" in css and "prefers-color-scheme:light" in css

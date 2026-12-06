@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Panel de Régimen de Mercado</title>
   <link rel="stylesheet" href="{{ asset('regime.css') }}">
+  <link rel="stylesheet" href="{{ asset('liquidez.css') }}">
 </head>
 <body>
   <div class="wrap">
@@ -76,6 +77,14 @@
       <div class="card"><div class="card-h"><span>Qué invalidaría esta señal</span></div><div id="invalidation"></div></div>
     </section>
 
+    <!-- liquidez del sistema: igual para todos los activos. Contexto, no entra
+         en el score (research/liquidity: tres pruebas sin poder predictivo). -->
+    <section class="card" id="liquidez-card">
+      <div class="card-h"><span>Liquidez del sistema · contexto, no puntúa</span>
+        <span class="legend" id="liquidez-legend">calculando…</span></div>
+      <div id="liquidez"></div>
+    </section>
+
     <section class="card chart-card">
       <div class="card-h"><span>Historia · precio (log) + score</span><span id="ribbon-legend" class="legend"></span></div>
       <div class="chart-host"><canvas id="chart"></canvas><div id="tip" class="tip" hidden></div></div>
@@ -126,5 +135,6 @@
     <div id="status" class="status" hidden></div>
   </div>
   <script src="{{ asset('regime.js') }}"></script>
+  <script src="{{ asset('liquidez.js') }}"></script>
 </body>
 </html>
