@@ -1,0 +1,37 @@
+/* Liquidez del sistema. Reutiliza los colores de fase del ciclo (validados
+   para daltonismo en ciclo.css): Expansión = auge, Contracción = recesión,
+   Tensión = crisis. Inyecta/drena usan los mismos verde y carmín. */
+.liq-grid{display:grid;grid-template-columns:1fr 1.4fr;gap:14px;margin-top:10px;}
+.liq-grid>.liq-actors{grid-column:1/-1;}
+@media(max-width:1100px){.liq-grid{grid-template-columns:1fr;}}
+
+.liq-regime{display:flex;align-items:center;gap:10px;}
+.liq-sw{width:12px;height:12px;border-radius:3px;display:inline-block;background:var(--faint);}
+.liq-sw.liq-expansion{background:var(--ph-auge);}
+.liq-sw.liq-contraction{background:var(--ph-recesion);}
+.liq-sw.liq-tension{background:var(--ph-crisis);}
+.liq-regime-name{font-size:26px;font-weight:700;color:var(--text);}
+.liq-why{color:var(--muted);font-size:12.5px;margin:6px 0 10px;line-height:1.45;}
+.liq-kpis{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+.liq-kpis b{display:block;font:700 16px var(--mono);color:var(--text);}
+.liq-kpis small,.liq-small,.liq-foot{color:var(--muted);font-size:11.5px;line-height:1.45;}
+.liq-small{margin:8px 0 0;}
+.liq-foot{margin:12px 0 0;}
+
+.liq-chart{min-height:180px;}
+.liq-svg{display:block;}
+.liq-svg .grid{stroke:var(--border);stroke-width:1;}
+.liq-svg .ylbl,.liq-svg .xlbl{font:10.5px var(--mono);fill:var(--faint);}
+.liq-svg .line{fill:none;stroke:var(--ph-recuperacion);stroke-width:2;stroke-linejoin:round;}
+.liq-svg .now{fill:var(--ph-recuperacion);stroke:var(--panel);stroke-width:2;}
+
+.liq-actors-h{display:grid;grid-template-columns:1fr auto 1fr;font-size:11px;color:var(--faint);margin-bottom:4px;}
+.liq-actors-h span:last-child{text-align:right;}
+.liq-row{display:grid;grid-template-columns:130px 1fr 120px;gap:4px 10px;align-items:center;padding:3px 0;}
+.liq-name{font-size:12.5px;color:var(--text);}
+.liq-track{position:relative;height:12px;border-left:0;background:linear-gradient(var(--border),var(--border)) center/1px 100% no-repeat;}
+.liq-bar{position:absolute;top:1px;bottom:1px;border-radius:2px;}
+.liq-bar.in{left:50%;background:var(--ph-auge);}
+.liq-bar.out{right:50%;background:var(--ph-crisis);}
+.liq-val{font:600 12px var(--mono);color:var(--text);text-align:right;}
+.liq-sub{grid-column:2/4;font-size:10.5px;color:var(--faint);}

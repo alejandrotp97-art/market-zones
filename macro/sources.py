@@ -153,3 +153,55 @@ def oecd_cli(cache: Cache, areas: tuple[str, ...] = ("USA", "G20"),
     url = OECD_CLI_URL.format(areas="+".join(areas), start=start)
     got = cache.get("oecd-cli-" + "-".join(areas), url, parse_oecd_csv)
     return parse_oecd_csv(got.text), got
+
+
+# --- Liquidez -----------------------------------------------------------------
+# M2 de China: la web de la NBS responde 403 a este servidor y FRED dejó de
+# publicarla en 2019. Eastmoney (agregador, no oficial) la da entera desde 2008
+# y cuadra con la NBS al 0,001 % (research/liquidity/gate_china.md). Unidad:
+# cientos de millones de yuanes, fin de mes, sin desestacionalizar.
+EASTMONEY_M2_URL = ("https://datacenter-web.eastmoney.com/api/data/v1/get?reportName="
+                    "RPT_ECONOMY_CURRENCY_SUPPLY&columns=REPORT_DATE,BASIC_CURRENCY"
+                    "&pageSize=500&sortColumns=REPORT_DATE&sortTypes=-1")
+STABLECOINS_URL = "https://stablecoins.llama.fi/stablecoincharts/all"
+
+
+def parse_eastmoney_m2(text: str) -> Series:
+    try:
+        rows = json.loads(text)["result"]["data"]
+    except (ValueError, KeyError, TypeError):
+        raise SourceError("Eastmoney no devolvió la serie de M2") from None
+    out = []
+    for r in rows or []:
+        v = r.get("BASIC_CURRENCY")
+        if v is None:
+            continue
+        out.append((str(r["REPORT_DATE"])[:7] + "-01", float(v)))
+    if not out:
+        raise SourceError("Eastmoney devolvió la serie de M2 vacía")
+    out.sort()
+    return out
+
+
+def parse_stablecoins(text: str) -> Series:
+    """Oferta total de stablecoins en USD, en miles de millones, por día (UTC)."""
+    try:
+        rows = json.loads(text)
+        out = [(time.strftime("%Y-%m-%d", time.gmtime(int(r["date"]))),
+                float(r["totalCirculatingUSD"]["peggedUSD"]) / 1e9) for r in rows]
+    except (ValueError, KeyError, TypeError):
+        raise SourceError("DefiLlama no devolvió la serie de stablecoins") from None
+    if not out:
+        raise SourceError("DefiLlama devolvió la serie de stablecoins vacía")
+    out.sort()
+    return out
+
+
+def china_m2(cache: Cache) -> tuple[Series, Fetched]:
+    got = cache.get("eastmoney-m2-cn", EASTMONEY_M2_URL, parse_eastmoney_m2)
+    return parse_eastmoney_m2(got.text), got
+
+
+def stablecoins(cache: Cache) -> tuple[Series, Fetched]:
+    got = cache.get("defillama-stablecoins", STABLECOINS_URL, parse_stablecoins)
+    return parse_stablecoins(got.text), got

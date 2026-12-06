@@ -1,0 +1,14 @@
+[Unit]
+Description=Foto diaria de liquidez (tarde, hora de Madrid)
+
+[Timer]
+# Diaria: el SOFR y el repo inverso son diarios y la Fed publica su balance
+# (H.4.1) los jueves por la tarde en Nueva York. 16:15 hora de Madrid llega
+# despues del SOFR del dia (8:00 en Nueva York) y no coincide con el ciclo ni
+# con el catalogo. Con la zona escrita, el cambio de hora no la mueve.
+OnCalendar=*-*-* 16:15 Europe/Madrid
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target
