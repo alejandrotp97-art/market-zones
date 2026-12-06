@@ -193,3 +193,10 @@ def test_las_unidades_de_systemd_ejecutan_el_modulo_a_diario():
     tmr = open(os.path.join(root, "market-zones-liquidez.timer"), encoding="utf-8").read()
     assert "-m macro.liquidity" in svc and "MZ_TELEGRAM_TOKEN=..." in svc
     assert "OnCalendar=*-*-* 16:15 Europe/Madrid" in tmr and "Persistent=true" in tmr
+
+
+def test_history_keeps_20_years_for_the_range_selector():
+    d = base_data(n=1200)                                    # ~23 years of weeks
+    hist = L.compute(d)["net"]["history"]
+    first, last = dt.date.fromisoformat(hist[0][0]), dt.date.fromisoformat(hist[-1][0])
+    assert (last - first).days >= 20 * 365 and len(hist) < 1200

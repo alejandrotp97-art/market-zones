@@ -41,7 +41,7 @@ FRED_IDS = ["WALCL", "WTREGEN", "RRPONTSYD", "TOTBKCR", "WRESBAL", "ECBASSETSW",
             "JPNASSETS", "DEXUSEU", "DEXJPUS", "DEXCHUS", "DTWEXBGS", "SOFR", "IORB",
             "CRDQCNAPABIS"]
 CORE = ("WALCL", "WTREGEN", "RRPONTSYD")
-HISTORY_WEEKS = 156
+HISTORY_WEEKS = 20 * 52 + 5          # 20 años para el selector de la tarjeta (1A…20A)
 EXPANSION_PCT, CONTRACTION_PCT = 70.0, 30.0
 TENSION_BP = 0.5
 DISCLAIMER = ("Contexto: la liquidez no entra en la puntuación de las zonas. "
