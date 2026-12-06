@@ -1,15 +1,19 @@
-/* Liquidez del sistema. Reutiliza los colores de fase del ciclo (validados
-   para daltonismo en ciclo.css): Expansión = auge, Contracción = recesión,
-   Tensión = crisis. Inyecta/drena usan los mismos verde y carmín. */
+/* Liquidez del sistema. Va en /cartera y en /regime; /regime no carga
+   ciclo.css, así que la hoja define sus colores. Son los mismos valores de fase
+   del ciclo (validados para daltonismo en ciclo.css): Expansión/inyecta = auge,
+   Contracción = recesión, Tensión/drena = crisis, línea = recuperación. */
+:root{--liq-in:#38a87e;--liq-amber:#b8860b;--liq-out:#bb3c68;--liq-line:#4d86e0;}
+@media (prefers-color-scheme:light){:root{
+  --liq-in:#1f9a6c;--liq-amber:#a87c0a;--liq-out:#a32f5a;--liq-line:#3a72cc;}}
 .liq-grid{display:grid;grid-template-columns:1fr 1.4fr;gap:14px;margin-top:10px;}
 .liq-grid>.liq-actors{grid-column:1/-1;}
 @media(max-width:1100px){.liq-grid{grid-template-columns:1fr;}}
 
 .liq-regime{display:flex;align-items:center;gap:10px;}
 .liq-sw{width:12px;height:12px;border-radius:3px;display:inline-block;background:var(--faint);}
-.liq-sw.liq-expansion{background:var(--ph-auge);}
-.liq-sw.liq-contraction{background:var(--ph-recesion);}
-.liq-sw.liq-tension{background:var(--ph-crisis);}
+.liq-sw.liq-expansion{background:var(--liq-in);}
+.liq-sw.liq-contraction{background:var(--liq-amber);}
+.liq-sw.liq-tension{background:var(--liq-out);}
 .liq-regime-name{font-size:26px;font-weight:700;color:var(--text);}
 .liq-why{color:var(--muted);font-size:12.5px;margin:6px 0 10px;line-height:1.45;}
 .liq-kpis{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
@@ -22,8 +26,8 @@
 .liq-svg{display:block;}
 .liq-svg .grid{stroke:var(--border);stroke-width:1;}
 .liq-svg .ylbl,.liq-svg .xlbl{font:10.5px var(--mono);fill:var(--faint);}
-.liq-svg .line{fill:none;stroke:var(--ph-recuperacion);stroke-width:2;stroke-linejoin:round;}
-.liq-svg .now{fill:var(--ph-recuperacion);stroke:var(--panel);stroke-width:2;}
+.liq-svg .line{fill:none;stroke:var(--liq-line);stroke-width:2;stroke-linejoin:round;}
+.liq-svg .now{fill:var(--liq-line);stroke:var(--panel);stroke-width:2;}
 
 .liq-actors-h{display:grid;grid-template-columns:1fr auto 1fr;font-size:11px;color:var(--faint);margin-bottom:4px;}
 .liq-actors-h span:last-child{text-align:right;}
@@ -31,7 +35,7 @@
 .liq-name{font-size:12.5px;color:var(--text);}
 .liq-track{position:relative;height:12px;border-left:0;background:linear-gradient(var(--border),var(--border)) center/1px 100% no-repeat;}
 .liq-bar{position:absolute;top:1px;bottom:1px;border-radius:2px;}
-.liq-bar.in{left:50%;background:var(--ph-auge);}
-.liq-bar.out{right:50%;background:var(--ph-crisis);}
+.liq-bar.in{left:50%;background:var(--liq-in);}
+.liq-bar.out{right:50%;background:var(--liq-out);}
 .liq-val{font:600 12px var(--mono);color:var(--text);text-align:right;}
 .liq-sub{grid-column:2/4;font-size:10.5px;color:var(--faint);}
