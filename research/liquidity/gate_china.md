@@ -57,3 +57,23 @@ SPX (^GSPC), NDX (^NDX), BTC (BTC-USD). In-sample 2009–2019, out-of-sample
   again, not as money.
 - Otherwise China is shown as context (its own row in the attribution: who
   injects, who drains). Report every cell.
+
+## Result (2026-12-06, China M2 through 2026-10, run after a5bf795)
+
+Eastmoney vs NBS cross-check: 13 months, max gap 0.00115 % → OK.
+China M2 = 53,962 USD bn (≈ half of the 108,510 USD bn five-economy total).
+
+**0/9 cells pass → verdict: context-only.**
+
+- `GLB_CN` (current FX): best SPX, IC IS +0.069 / OOS +0.154, placebo p 0.355.
+  Adding China DILUTES the dollar effect seen in `gate_m2.md` (China's yuan is
+  managed, so its USD value moves less with the dollar).
+- `GLB_CN_CFX` (money only): positive IS (+0.12…+0.34), negative OOS on all
+  three assets. Global money growth alone does not predict since 2020.
+- `CN_IMPULSE`: the only predictor with the SAME positive sign IS and OOS on all
+  three assets (SPX +0.130/+0.275, NDX +0.160/+0.213, BTC +0.200/+0.325), but
+  placebo p 0.18–0.30. A quarterly series carried monthly has ~70 independent
+  points; the placebo cannot tell it from chance. BTC also fails the clock (0.36).
+
+Observation, NOT used to change the verdict: the credit impulse is the most
+consistent China signal and is worth showing, labelled as unvalidated.

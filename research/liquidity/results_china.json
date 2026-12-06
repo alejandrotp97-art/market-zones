@@ -1,0 +1,190 @@
+{
+ "cells": [
+  {
+   "n_is": 130,
+   "n_oos": 80,
+   "ic_is": 0.0691665870078794,
+   "ic_oos": 0.15424285044538208,
+   "ic_full": 0.08879932550682797,
+   "clock": -0.13377472753389533,
+   "partial_oos": 0.2188807984326655,
+   "placebo_p": 0.355,
+   "checks": {
+    "ic": true,
+    "placebo": false,
+    "clock": true,
+    "momentum": true
+   },
+   "pass": false,
+   "predictor": "GLB_CN",
+   "asset": "SPX"
+  },
+  {
+   "n_is": 130,
+   "n_oos": 80,
+   "ic_is": 0.07300113343074466,
+   "ic_oos": 0.024120956399437413,
+   "ic_full": 0.042413867988400765,
+   "clock": -0.13377472753389533,
+   "partial_oos": 0.06253611208253532,
+   "placebo_p": 0.569,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": true,
+    "momentum": true
+   },
+   "pass": false,
+   "predictor": "GLB_CN",
+   "asset": "NDX"
+  },
+  {
+   "n_is": 63,
+   "n_oos": 80,
+   "ic_is": -0.07162058371735791,
+   "ic_oos": 0.018823253633380214,
+   "ic_full": -0.05678803954666024,
+   "clock": 0.09675976480870534,
+   "partial_oos": 0.021284710708109007,
+   "placebo_p": 0.88,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": true,
+    "momentum": false
+   },
+   "pass": false,
+   "predictor": "GLB_CN",
+   "asset": "BTC"
+  },
+  {
+   "n_is": 130,
+   "n_oos": 80,
+   "ic_is": 0.1803957448551803,
+   "ic_oos": -0.05103141115799344,
+   "ic_full": 0.03875525350979165,
+   "clock": -0.340148475978518,
+   "partial_oos": -0.047251100582369046,
+   "placebo_p": 0.748,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": false,
+    "momentum": false
+   },
+   "pass": false,
+   "predictor": "GLB_CN_CFX",
+   "asset": "SPX"
+  },
+  {
+   "n_is": 130,
+   "n_oos": 80,
+   "ic_is": 0.11508282237911208,
+   "ic_oos": -0.10018752930145336,
+   "ic_full": -0.023723508897433607,
+   "clock": -0.340148475978518,
+   "partial_oos": -0.10766105909682222,
+   "placebo_p": 0.772,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": false,
+    "momentum": false
+   },
+   "pass": false,
+   "predictor": "GLB_CN_CFX",
+   "asset": "NDX"
+  },
+  {
+   "n_is": 63,
+   "n_oos": 80,
+   "ic_is": 0.34178187403993854,
+   "ic_oos": -0.069760900140647,
+   "ic_full": 0.06667872357527531,
+   "clock": -0.2873659218541768,
+   "partial_oos": -0.0701458009173939,
+   "placebo_p": 0.678,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": true,
+    "momentum": false
+   },
+   "pass": false,
+   "predictor": "GLB_CN_CFX",
+   "asset": "BTC"
+  },
+  {
+   "n_is": 132,
+   "n_oos": 80,
+   "ic_is": 0.12997861921737516,
+   "ic_oos": 0.2748429037512184,
+   "ic_full": 0.18360650748926036,
+   "clock": -0.05920639285705546,
+   "partial_oos": 0.3875794312006007,
+   "placebo_p": 0.263,
+   "checks": {
+    "ic": true,
+    "placebo": false,
+    "clock": true,
+    "momentum": true
+   },
+   "pass": false,
+   "predictor": "CN_IMPULSE",
+   "asset": "SPX"
+  },
+  {
+   "n_is": 132,
+   "n_oos": 80,
+   "ic_is": 0.16008288663007272,
+   "ic_oos": 0.21275927923964455,
+   "ic_full": 0.18137848267562307,
+   "clock": -0.05920639285705546,
+   "partial_oos": 0.32219341983783534,
+   "placebo_p": 0.179,
+   "checks": {
+    "ic": true,
+    "placebo": false,
+    "clock": true,
+    "momentum": true
+   },
+   "pass": false,
+   "predictor": "CN_IMPULSE",
+   "asset": "NDX"
+  },
+  {
+   "n_is": 63,
+   "n_oos": 80,
+   "ic_is": 0.2001947853202196,
+   "ic_oos": 0.32520887459057196,
+   "ic_full": 0.20115130189610503,
+   "clock": 0.35653227511149665,
+   "partial_oos": 0.3697175449542875,
+   "placebo_p": 0.295,
+   "checks": {
+    "ic": true,
+    "placebo": false,
+    "clock": false,
+    "momentum": true
+   },
+   "pass": false,
+   "predictor": "CN_IMPULSE",
+   "asset": "BTC"
+  }
+ ],
+ "n_pass": 0,
+ "verdict": "context-only",
+ "latest_usd_bn": {
+  "M2_US": 23533,
+  "EZ": 18464,
+  "JP": 8201,
+  "UK": 4349,
+  "CN": 53962,
+  "GLB_CN": 108510
+ },
+ "last_month": "2026-10-31",
+ "impulse_last": [
+  "2026-03-31",
+  -0.00880453936835579
+ ]
+}
