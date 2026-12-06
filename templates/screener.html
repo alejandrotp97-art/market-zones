@@ -6,6 +6,7 @@
   <title>Screener de Régimen</title>
   <link rel="stylesheet" href="{{ asset('regime.css') }}">
   <link rel="stylesheet" href="{{ asset('info.css') }}">
+  <link rel="stylesheet" href="{{ asset('orden.css') }}">
   <link rel="stylesheet" href="{{ asset('screener.css') }}">
 </head>
 <body>
@@ -58,6 +59,7 @@
      the tag. #}
   <script nonce="{{ csp_nonce() }}">window.__TICKERS__ = {{ curated|tojson }};</script>
   <script src="{{ asset('screener.js') }}"></script>
+  <script src="{{ asset('orden.js') }}"></script>
   <script src="{{ asset('info-textos.js') }}"></script>
   <script src="{{ asset('info.js') }}"></script>
 </body>

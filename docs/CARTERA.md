@@ -962,3 +962,7 @@ Sin claves responde 400 y la tarjeta no aparece. Una instancia con base propia
 ## Botón «i» de las tarjetas
 
 Cada tarjeta de todas las páginas lleva una «i» junto al título que abre un globo con qué mide, en una o dos frases. Los textos están en `static/info-textos.js` (clave = principio del título visible o `data-info`; gana la más larga); el componente es `static/info.js`. Una tarjeta nueva necesita su texto: `tests/test_info_tarjetas.py` falla si falta.
+
+## Orden de las tarjetas en todas las páginas
+
+En todas las páginas cada tarjeta se arrastra por su asa ⠿ (o ↑ ↓ con el asa enfocada). Se mueve dentro de su columna; las tarjetas de una fila se reordenan dentro de la fila, y la fila entera se mueve con el asa de su izquierda. El orden se guarda en el navegador por página (`orden:<ruta>`; /cartera conserva `cartera-orden`) y «Restablecer el orden de las tarjetas» lo deshace. Código: `static/orden.js`.

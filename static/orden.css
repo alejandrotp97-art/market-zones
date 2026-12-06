@@ -8,3 +8,4 @@ body.ordenando,body.ordenando *{cursor:grabbing !important;user-select:none;}
 .dragging{outline:2px dashed var(--accent);outline-offset:3px;opacity:.9;}
 .orden-reset{text-align:right;margin:10px 0 0;font-size:12px;}
 .orden-reset[hidden]{display:none;}
+.has-grip.fila>.grip{left:-19px;top:8px;}
