@@ -60,3 +60,25 @@ def test_china_m2_and_stablecoins_go_through_the_cache(tmp_path):
     assert got.stale is False and len(seen) == 2
     S.china_m2(cache)                       # second call is served from disk
     assert len(seen) == 2
+
+
+def test_bis_csv_parses_quarters_to_quarter_start_in_billions():
+    text = "FREQ,UNIT_MULT,TIME_PERIOD,OBS_VALUE\nQ,6,2026-Q1,15000000\nQ,6,2026-Q2,15132723.957\n"
+    assert S.parse_bis_csv(text) == [("2026-01-01", 15000.0), ("2026-04-01", 15132.723957)]
+
+
+@pytest.mark.parametrize("text", ["<html>nope</html>", "FREQ,TIME_PERIOD\nQ,2026-Q1\n", ""])
+def test_bis_csv_rejects_bad_payload(text):
+    with pytest.raises(S.SourceError):
+        S.parse_bis_csv(text)
+
+
+def test_ofr_series_parses_dollars_to_billions():
+    text = json.dumps([["2026-09-30", 8.4e12], ["2026-10-31", 8473378242355.38]])
+    assert S.parse_ofr(text) == [("2026-09-30", 8400.0), ("2026-10-31", 8473.37824235538)]
+
+
+@pytest.mark.parametrize("text", ["{}", "[]", "nope", json.dumps({"error": "x"})])
+def test_ofr_rejects_bad_payload(text):
+    with pytest.raises(S.SourceError):
+        S.parse_ofr(text)

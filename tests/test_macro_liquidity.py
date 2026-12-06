@@ -200,3 +200,62 @@ def test_history_keeps_20_years_for_the_range_selector():
     hist = L.compute(d)["net"]["history"]
     first, last = dt.date.fromisoformat(hist[0][0]), dt.date.fromisoformat(hist[-1][0])
     assert (last - first).days >= 20 * 365 and len(hist) < 1200
+
+
+def quarterly(values, start_year=2024):
+    out = []
+    for i, v in enumerate(values):
+        y, q = start_year + i // 4, i % 4
+        out.append((f"{y:04d}-{q * 3 + 1:02d}-01", float(v)))
+    return out
+
+
+def with_sectors(d):
+    """Z.1 levels in USD millions; every series flat at 1,000,000 except where set."""
+    for sid in L.Z1_IDS:
+        d[sid] = quarterly([1_000_000] * 8)
+    return d
+
+
+def test_liquid_assets_by_sector_add_deposits_and_money_funds():
+    d = with_sectors(base_data())
+    d["CDCABSHNO"] = quarterly([1_000_000] * 4 + [2_000_000] * 4)   # households' cash doubles
+    h = L.compute(d)["holders"]
+    fam = next(s for s in h["sectors"] if s["key"] == "hogares")
+    # households: checkable+currency 2,000 bn + time&savings 1,000 bn + MMF 1,000 bn
+    assert fam["deposits_bn"] == pytest.approx(3000.0) and fam["mmf_bn"] == pytest.approx(1000.0)
+    assert fam["total_bn"] == pytest.approx(4000.0)
+    assert fam["yoy_pct"] == pytest.approx(100 * (4000 / 3000 - 1))
+    assert h["total_bn"] == pytest.approx(sum(s["total_bn"] for s in h["sectors"]))
+    assert sum(s["share_pct"] for s in h["sectors"]) == pytest.approx(100.0)
+    assert {s["key"] for s in h["sectors"]} == {"hogares", "empresas", "estados", "federal", "exterior"}
+    assert h["as_of"] == "2025-10-01"
+
+
+def test_federal_government_has_no_money_funds():
+    h = L.compute(with_sectors(base_data()))["holders"]
+    fed = next(s for s in h["sectors"] if s["key"] == "federal")
+    assert fed["mmf_bn"] == 0.0
+
+
+def test_without_z1_there_is_no_sector_block():
+    assert L.compute(base_data())["holders"] is None
+
+
+def test_bis_dollar_credit_outside_the_us_is_an_actor():
+    d = base_data()
+    d["BIS_USD"] = quarterly([14_000, 14_100, 14_200, 14_300, 14_400, 14_500, 14_600, 14_900])
+    a = actor(L.compute(d), "dolares_fuera")
+    assert a["chg_13w"] == pytest.approx(300.0) and a["chg_4w"] == pytest.approx(100.0)
+    assert a["freq"] == "trimestral"
+
+
+def test_money_funds_block_reports_total_and_changes_but_is_not_an_actor():
+    d = base_data()
+    d["MMF_TOTAL"] = monthly(2025, [8000 + 10 * i for i in range(14)])
+    snap = L.compute(d)
+    m = snap["money_funds"]
+    assert m["total_bn"] == pytest.approx(8130.0)
+    assert m["chg_1m_bn"] == pytest.approx(10.0) and m["chg_3m_bn"] == pytest.approx(30.0)
+    assert m["yoy_pct"] == pytest.approx(100 * (8130 / 8010 - 1))
+    assert "fondos" not in {a["key"] for a in snap["actors"]}

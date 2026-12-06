@@ -24,7 +24,8 @@
     return n;
   }
   const num = (x, d = 0) => x == null ? "—" :
-    x.toLocaleString("es-ES", { minimumFractionDigits: d, maximumFractionDigits: d });
+    // useGrouping "always": en español 5558 saldría sin punto junto a 14.862.
+    x.toLocaleString("es-ES", { minimumFractionDigits: d, maximumFractionDigits: d, useGrouping: "always" });
   // El signo sale del valor YA redondeado: −0,4 se lee «0», no «−0».
   const signed = (x, d = 0) => {
     if (x == null) return "—";
@@ -124,6 +125,44 @@
     return box;
   }
 
+  // Dónde está el dinero líquido: por sector en EE. UU. (Z.1), los fondos
+  // monetarios y los dólares fuera de EE. UU. (BIS). Son stocks, no flujos.
+  const trimestre = (s) => s ? `T${Math.floor((+s.slice(5, 7) - 1) / 3) + 1} ${s.slice(0, 4)}` : "—";
+  function holders(d) {
+    const h = d.holders, m = d.money_funds, o = d.offshore;
+    if (!h && !m && !o) return null;
+    const box = el("div", { class: "liq-holders" });
+    box.append(el("div", { class: "liq-actors-h" }, el("span", {}, ""),
+      el("span", {}, "Dónde está el dinero líquido"), el("span", {}, "")));
+    if (h) {
+      const tbl = el("table", { class: "liq-tbl" });
+      tbl.append(el("thead", {}, el("tr", {},
+        el("th", {}, "EE. UU., " + trimestre(h.as_of)), el("th", {}, "Depósitos y efectivo"),
+        el("th", {}, "Fondos monetarios"), el("th", {}, "Total"), el("th", {}, "Peso"),
+        el("th", {}, "Interanual"))));
+      const body = el("tbody");
+      for (const s of h.sectors) {
+        const bar = el("span", { class: "liq-share" }); bar.style.width = s.share_pct.toFixed(1) + "%";
+        body.append(el("tr", {},
+          el("td", {}, s.name), el("td", {}, num(s.deposits_bn)), el("td", {}, s.mmf_bn ? num(s.mmf_bn) : "—"),
+          el("td", { class: "b" }, num(s.total_bn)),
+          el("td", {}, el("span", { class: "liq-share-track" }, bar), " " + num(s.share_pct, 0) + " %"),
+          el("td", {}, s.yoy_pct == null ? "—" : signed(s.yoy_pct, 1) + " %")));
+      }
+      body.append(el("tr", { class: "tot" }, el("td", {}, "Total"), el("td", {}), el("td", {}),
+        el("td", { class: "b" }, num(h.total_bn)), el("td", {}, "100 %"), el("td", {})));
+      tbl.append(body);
+      box.append(tbl, el("p", { class: "liq-small" }, h.note + " Cifras en mil M$."));
+    }
+    const extra = [];
+    if (m) extra.push(`Fondos monetarios, total: ${num(m.total_bn)} mil M$ (${signed(m.chg_1m_bn)} en el mes, ` +
+      `${signed(m.yoy_pct, 1)} % interanual, ${mes(m.as_of)}). ${m.note}`);
+    if (o) extra.push(`Fuera de EE. UU.: ${num(o.total_bn)} mil M$ de crédito en dólares a no bancos ` +
+      `(${signed(o.yoy_pct, 1)} % interanual, ${trimestre(o.as_of)}, BIS).`);
+    for (const x of extra) box.append(el("p", { class: "liq-small" }, x));
+    return box;
+  }
+
   function reading(d) {
     const r = d.regime, n = d.net;
     const box = el("div", { class: "liq-read" });
@@ -167,7 +206,7 @@
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "error");
       legend.textContent = `datos hasta ${fecha(d.as_of)}${d.stale ? " · antigua" : ""}`;
-      host.replaceChildren(el("div", { class: "liq-grid" }, reading(d), chart(d.net), actors(d.actors)), foot(d));
+      host.replaceChildren(el("div", { class: "liq-grid" }, reading(d), chart(d.net), actors(d.actors), holders(d)), foot(d));
     } catch (e) {
       legend.textContent = "no disponible";
       host.replaceChildren(el("p", { class: "liq-foot" }, String(e.message || e)));
