@@ -70,3 +70,9 @@ def test_la_hoja_no_depende_de_los_colores_del_ciclo():
         css = f.read()
     # /regime no carga ciclo.css: la hoja define sus propios colores
     assert "--ph-" not in css and "--liq-in:" in css and "prefers-color-scheme:light" in css
+
+
+def test_la_grafica_tiene_selector_de_1_3_5_10_20_anos():
+    js = _js()
+    assert '[["1A", 1], ["3A", 3], ["5A", 5], ["10A", 10], ["20A", 20]]' in js
+    assert 'localStorage.setItem("liquidez-rango"' in js

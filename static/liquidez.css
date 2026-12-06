@@ -23,6 +23,15 @@
 .liq-foot{margin:12px 0 0;}
 
 .liq-chart{min-height:180px;}
+.liq-chart-h{display:flex;justify-content:space-between;align-items:center;gap:8px;
+  font-size:11px;color:var(--faint);margin-bottom:4px;}
+/* Selector de periodo propio: /regime no carga la hoja del .seg de cartera. */
+.liq-seg{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden;}
+.liq-seg button{background:var(--panel2,var(--panel));color:var(--muted);border:none;border-radius:0;
+  border-right:1px solid var(--border);padding:3px 9px;font:11px var(--mono);cursor:pointer;}
+.liq-seg button:last-child{border-right:none;}
+.liq-seg button:hover{color:var(--text);}
+.liq-seg button.on{background:var(--accent);color:#fff;font-weight:600;}
 .liq-svg{display:block;}
 .liq-svg .grid{stroke:var(--border);stroke-width:1;}
 .liq-svg .ylbl,.liq-svg .xlbl{font:10.5px var(--mono);fill:var(--faint);}

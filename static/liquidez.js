@@ -36,12 +36,26 @@
   const cuando = (a) => a.freq === "mensual" ? mes(a.as_of) : fecha(a.as_of);
   const amount = (a, k) => a.unit === "%" ? signed(a[k], 1) + " %" : signed(a[k]) + " mil M$";
 
-  // Liquidez neta, 3 años, a la anchura real de su caja.
+  // Liquidez neta a la anchura real de su caja, con selector de periodo.
+  // La foto trae 20 años; el selector sólo recorta lo que se dibuja.
+  const RANGES = [["1A", 1], ["3A", 3], ["5A", 5], ["10A", 10], ["20A", 20]];
   function chart(net) {
+    let years = 3;
+    try { years = +localStorage.getItem("liquidez-rango") || 3; } catch (e) { /* sin almacenamiento */ }
+    if (!RANGES.some((r) => r[1] === years)) years = 3;
+    const wrap = el("div", { class: "liq-chart-wrap" });
+    const seg = el("span", { class: "liq-seg", role: "group", "aria-label": "Periodo de la gráfica" });
     const host = el("div", { class: "liq-chart" });
+    wrap.append(el("div", { class: "liq-chart-h" }, el("span", {}, "Liquidez neta · mil M$"), seg), host);
+
     const draw = () => {
       host.replaceChildren();
-      const pts = net.history || [];
+      const all = net.history || [];
+      if (all.length < 2) return;
+      const last = new Date(all[all.length - 1][0]);
+      const from = new Date(last); from.setFullYear(from.getFullYear() - years);
+      const cut = from.toISOString().slice(0, 10);
+      const pts = all.filter((p) => p[0] >= cut);
       if (pts.length < 2) return;
       const W = Math.max(280, host.clientWidth || 600), H = 180, L = 52, R = 10, T = 10, B = 22;
       const vs = pts.map((p) => p[1]);
@@ -49,28 +63,43 @@
       const y = (v) => T + (H - T - B) * (1 - (v - lo + pad) / (hi - lo + 2 * pad));
       const x = (i) => L + (W - L - R) * i / (pts.length - 1);
       const s = svg("svg", { width: W, height: H, class: "liq-svg", role: "img",
-        "aria-label": "Liquidez neta de EE. UU., últimas semanas" });
+        "aria-label": `Liquidez neta de EE. UU., últimos ${years} años` });
       for (const v of [lo, (lo + hi) / 2, hi]) {
         s.append(svg("line", { x1: L, x2: W - R, y1: y(v), y2: y(v), class: "grid" }));
         s.append(svg("text", { x: L - 6, y: y(v) + 3, "text-anchor": "end", class: "ylbl" }, num(v)));
       }
-      let lastYear = "";
+      // Etiquetas del eje X: meses en 1A; años en el resto, saltando los que
+      // no caben (unos 60 px por etiqueta).
+      const room = Math.max(1, Math.floor((W - L - R) / 60));
+      const step = years <= 1 ? Math.max(1, Math.ceil(12 / room)) : Math.max(1, Math.ceil(years / room));
+      let prev = "", k = 0;
       pts.forEach((p, i) => {
-        const yr = p[0].slice(0, 4);
-        if (yr !== lastYear) {
-          lastYear = yr;
-          if (i > 0) s.append(svg("text", { x: x(i), y: H - 6, "text-anchor": "middle", class: "xlbl" }, yr));
-        }
+        const key = years <= 1 ? p[0].slice(0, 7) : p[0].slice(0, 4);
+        if (key === prev) return;
+        prev = key;
+        if (i === 0 || k++ % step) return;
+        const label = years <= 1 ? MESES[+p[0].slice(5, 7) - 1] : key;
+        s.append(svg("text", { x: x(i), y: H - 6, "text-anchor": "middle", class: "xlbl" }, label));
       });
       const d = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join("");
       s.append(svg("path", { d, class: "line" }));
-      const lx = x(pts.length - 1), ly = y(vs[vs.length - 1]);
-      s.append(svg("circle", { cx: lx, cy: ly, r: 3.5, class: "now" }));
+      s.append(svg("circle", { cx: x(pts.length - 1), cy: y(vs[vs.length - 1]), r: 3.5, class: "now" }));
       host.append(s);
     };
+
+    for (const [label, n] of RANGES) {
+      const b = el("button", { type: "button", class: n === years ? "on" : "" }, label);
+      b.addEventListener("click", () => {
+        years = n;
+        for (const x of seg.children) x.classList.toggle("on", x === b);
+        try { localStorage.setItem("liquidez-rango", String(n)); } catch (e) { /* sin almacenamiento */ }
+        draw();
+      });
+      seg.append(b);
+    }
     requestAnimationFrame(draw);
     window.addEventListener("resize", draw);
-    return host;
+    return wrap;
   }
 
   // Barras divergentes: a la derecha inyecta, a la izquierda drena (13 semanas).

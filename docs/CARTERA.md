@@ -292,7 +292,7 @@ Código: `static/orden.js` y `static/orden.css`.
    la escala va por el percentil 95 y lo que se sale (el COVID) se recorta y se
    rotula con su valor real. Debajo, fase y probabilidades, alarmas, pilares
    desplegables, la tabla de tramos y los titulares.
-   Debajo, la tarjeta **Liquidez**: régimen, liquidez neta de 3 años y las
+   Debajo, la tarjeta **Liquidez**: régimen, liquidez neta (1A · 3A · 5A · 10A · 20A) y las
    barras de quién mete y quién drena a 13 semanas (contexto, no puntúa).
 5. **Rentabilidad** — TWR, TIR, acumulado; la frase que sale de restarlos;
    caída máxima, caída actual, volatilidad y Sharpe; desglose por año; y la
