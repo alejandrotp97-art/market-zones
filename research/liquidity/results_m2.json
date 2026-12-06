@@ -1,0 +1,259 @@
+{
+ "cells": [
+  {
+   "n_is": 132,
+   "n_oos": 80,
+   "ic_is": 0.1394499433872676,
+   "ic_oos": 0.019315518049695266,
+   "ic_full": 0.041918234854373994,
+   "clock": -0.10068643792414582,
+   "partial_oos": 0.062487596927444225,
+   "placebo_p": 0.613,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": true,
+    "momentum": true
+   },
+   "pass": false,
+   "predictor": "M2_US",
+   "lead": "lead0",
+   "asset": "SPX"
+  },
+  {
+   "n_is": 132,
+   "n_oos": 80,
+   "ic_is": 0.07586627916077493,
+   "ic_oos": -0.08595874355368027,
+   "ic_full": -0.026945840090800487,
+   "clock": -0.10068643792414582,
+   "partial_oos": -0.05941783093348879,
+   "placebo_p": 0.672,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": true,
+    "momentum": false
+   },
+   "pass": false,
+   "predictor": "M2_US",
+   "lead": "lead0",
+   "asset": "NDX"
+  },
+  {
+   "n_is": 63,
+   "n_oos": 80,
+   "ic_is": 0.10954301075268817,
+   "ic_oos": -0.04010782934833568,
+   "ic_full": 0.030130214612973234,
+   "clock": -0.14042457423504126,
+   "partial_oos": -0.03838302895263817,
+   "placebo_p": 0.892,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": true,
+    "momentum": false
+   },
+   "pass": false,
+   "predictor": "M2_US",
+   "lead": "lead0",
+   "asset": "BTC"
+  },
+  {
+   "n_is": 132,
+   "n_oos": 80,
+   "ic_is": 0.17193573802653753,
+   "ic_oos": -0.08860759493670887,
+   "ic_full": 0.02062258935379159,
+   "clock": -0.10843668938429013,
+   "partial_oos": -0.08730025462583726,
+   "placebo_p": 0.783,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": true,
+    "momentum": false
+   },
+   "pass": false,
+   "predictor": "M2_US",
+   "lead": "lead91",
+   "asset": "SPX"
+  },
+  {
+   "n_is": 132,
+   "n_oos": 80,
+   "ic_is": 0.1616984863268511,
+   "ic_oos": -0.15225035161744022,
+   "ic_full": 0.0008096542577631189,
+   "clock": -0.10843668938429013,
+   "partial_oos": -0.16325691006541876,
+   "placebo_p": 1.0,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": true,
+    "momentum": false
+   },
+   "pass": false,
+   "predictor": "M2_US",
+   "lead": "lead91",
+   "asset": "NDX"
+  },
+  {
+   "n_is": 63,
+   "n_oos": 80,
+   "ic_is": 0.19225230414746544,
+   "ic_oos": -0.060970464135021094,
+   "ic_full": 0.023900811831846315,
+   "clock": -0.14879619088725654,
+   "partial_oos": -0.06137785697171631,
+   "placebo_p": 0.888,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": true,
+    "momentum": false
+   },
+   "pass": false,
+   "predictor": "M2_US",
+   "lead": "lead91",
+   "asset": "BTC"
+  },
+  {
+   "n_is": 132,
+   "n_oos": 80,
+   "ic_is": 0.195253922453601,
+   "ic_oos": 0.3403422409751524,
+   "ic_full": 0.26168472659267183,
+   "clock": -0.025803852217918696,
+   "partial_oos": 0.4354479788168903,
+   "placebo_p": 0.0,
+   "checks": {
+    "ic": true,
+    "placebo": true,
+    "clock": true,
+    "momentum": true
+   },
+   "pass": true,
+   "predictor": "M2_GLB",
+   "lead": "lead0",
+   "asset": "SPX"
+  },
+  {
+   "n_is": 132,
+   "n_oos": 80,
+   "ic_is": 0.11539605432735202,
+   "ic_oos": 0.30693858415377406,
+   "ic_full": 0.20283826038580272,
+   "clock": -0.025803852217918696,
+   "partial_oos": 0.40590212897331307,
+   "placebo_p": 0.027,
+   "checks": {
+    "ic": true,
+    "placebo": false,
+    "clock": true,
+    "momentum": true
+   },
+   "pass": false,
+   "predictor": "M2_GLB",
+   "lead": "lead0",
+   "asset": "NDX"
+  },
+  {
+   "n_is": 63,
+   "n_oos": 80,
+   "ic_is": 0.3605030721966206,
+   "ic_oos": 0.3285982184716362,
+   "ic_full": 0.3420303834096937,
+   "clock": 0.033375003708044595,
+   "partial_oos": 0.34149827916522746,
+   "placebo_p": 0.021,
+   "checks": {
+    "ic": true,
+    "placebo": false,
+    "clock": true,
+    "momentum": true
+   },
+   "pass": false,
+   "predictor": "M2_GLB",
+   "lead": "lead0",
+   "asset": "BTC"
+  },
+  {
+   "n_is": 132,
+   "n_oos": 80,
+   "ic_is": 0.0768837430147193,
+   "ic_oos": -0.021612751992498833,
+   "ic_full": 0.03337712751557839,
+   "clock": 0.025391376236471544,
+   "partial_oos": 0.0069799835547827,
+   "placebo_p": 0.704,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": true,
+    "momentum": false
+   },
+   "pass": false,
+   "predictor": "M2_GLB",
+   "lead": "lead91",
+   "asset": "SPX"
+  },
+  {
+   "n_is": 132,
+   "n_oos": 80,
+   "ic_is": 0.002426259959405801,
+   "ic_oos": -0.08195030473511487,
+   "ic_full": -0.04260122540923552,
+   "clock": 0.025391376236471544,
+   "partial_oos": -0.047876510947697404,
+   "placebo_p": 0.596,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": true,
+    "momentum": false
+   },
+   "pass": false,
+   "predictor": "M2_GLB",
+   "lead": "lead91",
+   "asset": "NDX"
+  },
+  {
+   "n_is": 63,
+   "n_oos": 80,
+   "ic_is": -0.02236943164362519,
+   "ic_oos": -0.10377402719174872,
+   "ic_full": -0.051442810063499725,
+   "clock": 0.042330015502780115,
+   "partial_oos": -0.10731084490710932,
+   "placebo_p": 0.781,
+   "checks": {
+    "ic": false,
+    "placebo": false,
+    "clock": true,
+    "momentum": false
+   },
+   "pass": false,
+   "predictor": "M2_GLB",
+   "lead": "lead91",
+   "asset": "BTC"
+  }
+ ],
+ "n_pass": 1,
+ "verdict": "context-only",
+ "last_month": {
+  "M2_US": "2026-10-31",
+  "EZ": "2026-10-31",
+  "JP": "2026-10-31",
+  "UK": "2026-10-31"
+ },
+ "latest_usd_bn": {
+  "M2_US": 23532.8,
+  "EZ": 18464.3309439,
+  "JP": 8200.805232742745,
+  "UK": 4349.3713032,
+  "M2_GLB": 54547.30747984275
+ }
+}

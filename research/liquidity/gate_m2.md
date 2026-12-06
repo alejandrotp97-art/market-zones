@@ -46,3 +46,21 @@ month. In-sample 2009–2019, out-of-sample 2020 → end. BTC starts 2014-09.
 - M2 ENTERS the zone score only if ≥ 4 cells pass AND at least one is SPX.
   Otherwise it is context only, like net liquidity.
 - Report every cell.
+
+## Result (2026-12-06, data through 2026-10, run after d3b9f13)
+
+Bug found before reading the verdict: dates before BTC existed took BTC's first
+close as entry (BTC n_is 132 instead of 63). Fixed (`entry_t < first close` →
+no entry) and rerun; the numbers below are the fixed run. SPX/NDX unaffected.
+
+**1/12 cells pass → verdict: context-only.** Only `M2_GLB lead0 SPX` passes
+(IC IS +0.195, OOS +0.340, placebo p 0.000, partial +0.435).
+
+- `M2_US` fails every cell; OOS ICs are ≤ +0.02 or negative.
+- The "M2 leads by ~3 months" claim (lead91) fails every cell, OOS negative.
+- `M2_GLB lead0 BTC`: IS +0.361, OOS +0.329 but placebo p 0.021 (> 0.01) → fail.
+
+Observation, NOT used to change the verdict: the global M2 signal is the DOLLAR,
+not the money. Same SPX lead0 cell with FX frozen at 2009-01: IC IS −0.072,
+OOS −0.061. FX component alone (M2_GLB / constant-FX M2_GLB): IS +0.176, OOS
++0.388. A weaker dollar inflates "global M2 in USD" and coincides with risk-on.
