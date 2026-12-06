@@ -21,7 +21,7 @@ Delivery: ask-on-risk. Test runner: `.venv/bin/python -m pytest -o addopts="" -q
 | T2 | S1,S4 | inline | done | 52573d4 — `macro/liquidity.py` net liquidity + 9 actors |
 | T3 | S1,S4 | inline | done | 52573d4 — regime (tension = SOFR>IORB median 5d; else percentile 70/30) |
 | T4 | S1,S4 | inline | done | 94164b5 card + API, 1e8f149 context line on `/`; screenshots checked |
-| T5 | S1,S4 | inline | done | 87a050a — units in repo, NOT installed (live checkout is on another branch) |
+| T5 | S1,S4 | inline | done | 87a050a — timer INSTALLED 2026-12-06 against this worktree; first run OK (tension, 5,774 bn) |
 
 ## Log
 
@@ -33,3 +33,4 @@ Delivery: ask-on-risk. Test runner: `.venv/bin/python -m pytest -o addopts="" -q
 - L6 (2026-12-06) — /goal "prosigue con todas las secciones": start T1–T5.
 - L7 (2026-12-06) — T1–T5 done in worktree `~/bots/market-zones-liquidez` (the live panels :8771/:8782/:8783 run from `~/bots/market-zones`, which I had switched to this branch for 19 min, 13:09–13:28 UTC; restored to `feat/fiscalidad-avanzada`, no restart or timer run in that window). Suite 949 passed. Live data 2026-12-02: net 5,774 bn, regime Tensión (SOFR 3.93 vs IORB 3.90, median spread 9 bp). Pending (user decision): merge into the deployed branch, then install `market-zones-liquidez.{service,timer}` adding the Telegram Environment lines from market-zones-alertas.
 - L8 (2026-12-06) — gentle-ai assess main..HEAD (committed-only, untracked .venv link excluded): risk medium, review_due false (under_budget). No native review started.
+- L9 (2026-12-06) — Stop hook: F5 must be finished. Installed `market-zones-liquidez.timer` in ~/.config/systemd/user pointing at the worktree (`~/bots/market-zones-liquidez`), daily 16:15 Madrid; manual run Result=success. No Telegram: market-zones-alertas has no MZ_TELEGRAM_* set either (only the commented example), so alerts go to the journal. Still the user's decision: merge feat/liquidez into the deployed branch (then repoint the unit to ~/bots/market-zones) and add Telegram credentials.
