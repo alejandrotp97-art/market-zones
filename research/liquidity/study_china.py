@@ -18,7 +18,8 @@ import pandas as pd
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import study_m2 as m2mod  # noqa: E402
-from study_m2 import base, closes, at_or_after, cell, month_end, monthly, _get  # noqa: E402
+from study_m2 import _get, at_or_after, base, cell, closes, month_end, monthly  # noqa: E402
+
 from macro import sources as S  # noqa: E402
 
 EM_URL = ("https://datacenter-web.eastmoney.com/api/data/v1/get?reportName="
