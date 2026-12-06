@@ -76,3 +76,9 @@ def test_la_grafica_tiene_selector_de_1_3_5_10_20_anos():
     js = _js()
     assert '[["1A", 1], ["3A", 3], ["5A", 5], ["10A", 10], ["20A", 20]]' in js
     assert 'localStorage.setItem("liquidez-rango"' in js
+
+
+def test_la_tarjeta_pinta_donde_esta_el_dinero_por_sector():
+    js = _js()
+    assert "function holders(d)" in js and "d.holders" in js and "d.money_funds" in js and "d.offshore" in js
+    assert "actors(d.actors), holders(d)" in js

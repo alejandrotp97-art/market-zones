@@ -331,6 +331,14 @@ mismo Blueprint que el ciclo (`macro/web.py`).
   reservas (mediana de 5 sesiones > 0,5 pb); si no, Expansión / Neutral /
   Contracción según el percentil del cambio a 13 semanas de la liquidez neta
   en su historia (≥ 70 / ≤ 30).
+* **Dónde está el dinero líquido** (stocks, no flujos): por sector en EE. UU.
+  según las Cuentas Financieras de la Fed (Z.1, trimestral): familias y
+  organizaciones sin ánimo de lucro, empresas, gobiernos estatales y locales,
+  Gobierno federal y resto del mundo; depósitos y efectivo + participaciones
+  en fondos monetarios. Aparte, el total de los fondos monetarios (OFR,
+  mensual; no se suma, una parte ya está en los sectores) y el crédito en
+  dólares a no bancos fuera de EE. UU. (BIS, trimestral), que además es un
+  actor más en las barras.
 * **Foto diaria** en `data/macro/liquidez.json`; el panel la recalcula si
   tiene más de 26 h (6 h si alguna fuente vino de disco). En el panel de
   activos (`/`) aparece una línea «Liquidez del sistema: …  (contexto, no

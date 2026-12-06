@@ -37,10 +37,28 @@ from concurrent.futures import ThreadPoolExecutor
 from . import sources as S
 
 SNAPSHOT_PATH = os.path.join(S.DEFAULT_DIR, "liquidez.json")
-FRED_IDS = ["WALCL", "WTREGEN", "RRPONTSYD", "TOTBKCR", "WRESBAL", "ECBASSETSW",
+FRED_IDS_CORE = ["WALCL", "WTREGEN", "RRPONTSYD", "TOTBKCR", "WRESBAL", "ECBASSETSW",
             "JPNASSETS", "DEXUSEU", "DEXJPUS", "DEXCHUS", "DTWEXBGS", "SOFR", "IORB",
             "CRDQCNAPABIS"]
 CORE = ("WALCL", "WTREGEN", "RRPONTSYD")
+# Cuentas Financieras de la Fed (Z.1): dinero líquido por sector, trimestral, en
+# millones de USD. FRED publica varias con ID corto, no con el código BOGZ1.
+# (clave, nombre, depósitos y efectivo, participaciones en fondos monetarios)
+SECTORS = [
+    ("hogares", "Familias y organizaciones sin ánimo de lucro",
+     ["CDCABSHNO", "TSDABSHNO"], ["MMFSABSHNO"]),
+    ("empresas", "Empresas",
+     ["BOGZ1FL103020005Q", "TSDABSNNCB", "NNBCDCA", "TSDABSNNB"], ["BOGZ1FL103034000Q", "MMFSABSNNB"]),
+    ("estados", "Gobiernos estatales y locales",
+     ["SLGCDRQ027S", "BOGZ1FL203030000Q"], ["SLGMMFQ027S"]),
+    # El Gobierno federal no tiene fondos monetarios en Z.1; su depósito es
+    # casi todo la cuenta del Tesoro en la Fed.
+    ("federal", "Gobierno federal", ["FGCDCAQ027S", "BOGZ1FL313030003Q"], []),
+    ("exterior", "Resto del mundo (dólares en EE. UU.)",
+     ["BOGZ1FL263020005Q", "ROWTDAQ027S"], ["ROWMMMQ027S"]),
+]
+Z1_IDS = [sid for _, _, dep, mmf in SECTORS for sid in dep + mmf]
+FRED_IDS = FRED_IDS_CORE + Z1_IDS
 HISTORY_WEEKS = 20 * 52 + 5          # 20 años para el selector de la tarjeta (1A…20A)
 EXPANSION_PCT, CONTRACTION_PCT = 70.0, 30.0
 TENSION_BP = 0.5
@@ -146,6 +164,13 @@ def _actors(data, grid) -> list[dict]:
                 (p1 * k, p3 * k, data["CN_M2"][-1][0]), freq="mensual",
                 note="Ritmo medio del último año: la serie no está desestacionalizada. "
                      "Fuente Eastmoney, contrastada con la NBS.")
+    if has("BIS_USD") and len(data["BIS_USD"]) >= 2:
+        s = data["BIS_USD"]
+        q = s[-1][1] - s[-2][1]
+        add("dolares_fuera", "Dólares fuera de EE. UU. (BIS)",
+            "Crece el crédito en dólares a no bancos fuera de EE. UU. (inyecta) o se contrae (drena)",
+            (q / 3, q, s[-1][0]), freq="trimestral",
+            note="Último trimestre; 4 sem = un tercio. El BIS publica con unos 5 meses de retraso.")
     if has("STABLECOINS"):
         s = data["STABLECOINS"]
         last = s[-1][0]
@@ -202,6 +227,48 @@ def _china(data) -> dict | None:
     return out
 
 
+def _holders(data) -> dict | None:
+    """Dinero líquido por sector en EE. UU.: depósitos + efectivo + fondos monetarios."""
+    if not all(data.get(sid) for sid in Z1_IDS):
+        return None
+    as_of = min(data[sid][-1][0] for sid in Z1_IDS)
+    year_ago = _shift(as_of, 365)
+    sectors = []
+    for key, name, dep, mmf in SECTORS:
+        def level(ids, when):
+            return sum(_asof(data[s], when) or 0.0 for s in ids) / 1e3     # millones → miles de millones
+        deposits, funds = level(dep, as_of), level(mmf, as_of)
+        prev = level(dep + mmf, year_ago)
+        total = deposits + funds
+        sectors.append({"key": key, "name": name, "deposits_bn": deposits, "mmf_bn": funds,
+                        "total_bn": total, "yoy_pct": (total / prev - 1) * 100 if prev else None})
+    grand = sum(s["total_bn"] for s in sectors)
+    for s in sectors:
+        s["share_pct"] = s["total_bn"] / grand * 100 if grand else 0.0
+    return {"as_of": as_of, "total_bn": grand, "sectors": sectors,
+            "note": ("Cuentas Financieras de la Fed (Z.1), trimestral, unas 10 semanas de retraso. "
+                     "Depósitos a la vista, de ahorro y a plazo, efectivo y participaciones en "
+                     "fondos monetarios. Solo EE. UU.")}
+
+
+def _money_funds(data) -> dict | None:
+    s = data.get("MMF_TOTAL")
+    if not s or len(s) < 13:
+        return None
+    return {"total_bn": s[-1][1], "chg_1m_bn": s[-1][1] - s[-2][1], "chg_3m_bn": s[-1][1] - s[-4][1],
+            "yoy_pct": (s[-1][1] / s[-13][1] - 1) * 100, "as_of": s[-1][0],
+            "note": ("Activos de todos los fondos monetarios de EE. UU. (OFR, mensual). Una parte ya "
+                     "está dentro de las cifras por sector como participaciones: no sumar.")}
+
+
+def _offshore(data) -> dict | None:
+    s = data.get("BIS_USD")
+    if not s or len(s) < 5:
+        return None
+    return {"total_bn": s[-1][1], "yoy_pct": (s[-1][1] / s[-5][1] - 1) * 100, "as_of": s[-1][0],
+            "note": "Crédito en dólares a no bancos fuera de EE. UU. (BIS): préstamos y bonos."}
+
+
 def compute(data: dict, now: float | None = None) -> dict:
     missing = [k for k in CORE if not data.get(k)]
     if missing:
@@ -233,6 +300,9 @@ def compute(data: dict, now: float | None = None) -> dict:
         "tension": tension,
         "actors": _actors(data, grid),
         "china": _china(data),
+        "holders": _holders(data),
+        "money_funds": _money_funds(data),
+        "offshore": _offshore(data),
     }
 
 
@@ -242,6 +312,8 @@ def collect(cache: S.Cache) -> tuple[dict, list[dict]]:
     jobs = {sid: (lambda sid=sid: S.fred(sid, cache, start="2005-01-01")) for sid in FRED_IDS}
     jobs["CN_M2"] = lambda: S.china_m2(cache)
     jobs["STABLECOINS"] = lambda: S.stablecoins(cache)
+    jobs["BIS_USD"] = lambda: S.bis_gli(S.BIS_USD_OUTSIDE_US, cache)
+    jobs["MMF_TOTAL"] = lambda: S.ofr(S.OFR_MMF_TOTAL, cache)
     data, status = {}, []
 
     def one(item):
