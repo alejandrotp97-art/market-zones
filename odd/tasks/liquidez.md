@@ -9,6 +9,7 @@ Delivery: ask-on-risk. Test runner: `.venv/bin/python -m pytest -o addopts="" -q
 - S2 — "busca información sobre esto y crea un plan para realizar un indicador de la liquidez". Plan accepted in chat (F0–F5): F0 gate, F1 data, F2 net liquidity + attribution by actor, F3 regime, F4 card + context line, F5 timer + alerts.
 - S3 — F0 first: "sí, empieza con F0". Validate before building. The gate is fixed in `research/liquidity/gate.md` BEFORE the first run; results are reported whether they pass or fail. If it fails, liquidity is shown as context only and never enters the score.
 - S4 — "prosigue con todas las secciones": build F1–F5. Per F0/F0b/F0c every liquidity measure is CONTEXT ONLY (never in the zone score). Actors (S1 "quién mete / quién drena"): Fed, Tesoro (TGA), RRP, bancos (crédito), BCE, BoJ, China (M2 + impulso de crédito, marked unvalidated), dólar, stablecoins.
+- S5 — "sí, añade el BIS y los fondos monetarios, quiero saber toda la liquidez que tiene el sistema contando las familias, estados, organizaciones". Add BIS global USD credit outside the US and money market funds as actors, plus liquid assets by sector (households & nonprofits, companies, federal government, state & local governments) from the Fed Financial Accounts (Z.1). Scope assumption: sector detail is US-only (Z.1); outside the US only the BIS dollar credit. Context only, never scored.
 
 ## Tasks
 
@@ -21,6 +22,7 @@ Delivery: ask-on-risk. Test runner: `.venv/bin/python -m pytest -o addopts="" -q
 | T2 | S1,S4 | inline | done | 52573d4 — `macro/liquidity.py` net liquidity + 9 actors |
 | T3 | S1,S4 | inline | done | 52573d4 — regime (tension = SOFR>IORB median 5d; else percentile 70/30) |
 | T4 | S1,S4 | inline | done | 94164b5 card + API, 1e8f149 context line on `/`; screenshots checked |
+| T6 | S5 | inline + explorer (Z.1 ids) | done | d848e6c — Z.1 by sector, OFR MMF total, BIS USD credit outside US (actor + block) |
 | T5 | S1,S4 | inline | done | 87a050a — timer INSTALLED 2026-12-06 against this worktree; first run OK (tension, 5,774 bn) |
 
 ## Log
@@ -38,3 +40,5 @@ Delivery: ask-on-risk. Test runner: `.venv/bin/python -m pytest -o addopts="" -q
 - L11 (2026-12-06) — "abre la PR a main". Ruff fixes 6704c13 (also merged into feat/fiscalidad-avanzada 69d473e). PR #5 feat/liquidez → main: https://github.com/alejandrotp97-art/market-zones/pull/5. main CI was already red (3 ruff errors from fdf82a4, not touched).
 - L12 (2026-12-06) — "Quiero que la liquidez le hagas una tarjeta en http://127.0.0.1:8771/regime". 7967b00: same card in /regime after the three signal blocks; liquidez.css now defines its own --liq-* colours (same values as ciclo) because /regime does not load ciclo.css. Merged to feat/fiscalidad-avanzada, panels restarted, both branches pushed (PR #5 updated).
 - L13 (2026-12-06) — "Quiero que la grafica pued cambiar a una temporalidad de 1/3/5/10/20 años". b3e75d6: snapshot keeps 20 years (1045 weeks, from 2006-11-29); selector 1A·3A·5A·10A·20A in the card (default 3A, remembered in localStorage "liquidez-rango"); own .liq-seg styles so it works in /regime. Deployed, snapshot recomputed, panels restarted, branches pushed.
+- L14 (2026-12-06) — "sí, añade el BIS y los fondos monetarios, quiero saber toda la liquidez que tiene el sistema contando las familias, estados, organizaciones".
+- L15 (2026-12-06) — T6 deployed. Z.1 2026-Q2: 31,149 bn liquid assets (households & nonprofits 65 %, companies 22 %, rest of world 8 %, federal 3 %, state & local 3 %); MMF total 8,473 bn (OFR, Oct); BIS USD credit to non-banks outside US 15,133 bn (+8.1 % yoy). Federal +100 % yoy because the TGA was low in 2025-Q2. Suite 1214 passed, panels restarted, branches pushed.
