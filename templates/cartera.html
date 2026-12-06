@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="{{ asset('cartera.css') }}">
   <link rel="stylesheet" href="{{ asset('cartera-map.css') }}">
   <link rel="stylesheet" href="{{ asset('ciclo.css') }}">
+  <link rel="stylesheet" href="{{ asset('liquidez.css') }}">
   <link rel="stylesheet" href="{{ asset('orden.css') }}">
 </head>
 <body>
@@ -150,6 +151,14 @@
           <div class="card-h"><span>Ciclo económico</span>
             <span class="legend" id="ciclo-legend">calculando…</span></div>
           <div id="ciclo"></div>
+        </section>
+
+        <!-- liquidez del sistema: cuánta hay (Fed − Tesoro − repo inverso) y quién
+             la mete o la drena. Contexto: no entra en la puntuación de las zonas. -->
+        <section class="card" id="liquidez-card">
+          <div class="card-h"><span>Liquidez</span>
+            <span class="legend" id="liquidez-legend">calculando…</span></div>
+          <div id="liquidez"></div>
         </section>
 
         <!-- rentabilidad -->
@@ -452,6 +461,7 @@
   <script src="{{ asset('cartera.js') }}"></script>
   <script src="{{ asset('cartera-map.js') }}"></script>
   <script src="{{ asset('ciclo.js') }}"></script>
+  <script src="{{ asset('liquidez.js') }}"></script>
   <script src="{{ asset('orden.js') }}"></script>
 </body>
 </html>
