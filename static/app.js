@@ -646,7 +646,23 @@
 
   new ResizeObserver(() => draw()).observe(host);
 
+  // ── liquidez del sistema: una línea de contexto, igual para todos los activos.
+  // Nunca entra en la puntuación (research/liquidity: 3 pruebas sin poder
+  // predictivo suficiente). Si el endpoint falla, la línea no aparece.
+  async function loadLiquidityContext() {
+    try {
+      const r = await fetch("/api/cartera/liquidez");
+      if (!r.ok) return;
+      const d = await r.json();
+      if (!d.regime) return;
+      const label = document.getElementById("liq-ctx-label");
+      label.textContent = d.regime.label;
+      label.title = d.regime.reason || "";
+      document.getElementById("liq-ctx").hidden = false;
+    } catch (_) { /* contexto opcional */ }
+  }
+
   // ── boot ────────────────────────────────────────────
   if (STATIC) apply(window.__ZONES__);
-  else load(document.getElementById("asset").value);
+  else { load(document.getElementById("asset").value); loadLiquidityContext(); }
 })();

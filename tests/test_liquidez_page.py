@@ -38,3 +38,17 @@ def test_el_guion_nunca_interpreta_html_y_dice_que_es_contexto():
     js = _js()
     assert "innerHTML" not in js and "insertAdjacentHTML" not in js and "outerHTML" not in js
     assert "/api/cartera/liquidez" in js and "d.disclaimer" in js
+
+
+def _app_js():
+    with open(os.path.join(ROOT, "static", "app.js"), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_el_panel_de_activos_muestra_la_liquidez_como_contexto():
+    h = D.app.test_client().get("/").get_data(as_text=True)
+    assert 'id="liq-ctx"' in h and 'id="liq-ctx-label"' in h and "no puntúa" in h
+    js = _app_js()
+    assert "loadLiquidityContext()" in js and "label.textContent = d.regime.label" in js
+    # en la exportación estática no hay servidor: no se pide
+    assert "if (STATIC) apply(window.__ZONES__);" in js
