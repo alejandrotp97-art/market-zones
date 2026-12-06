@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mi Cartera</title>
   <link rel="stylesheet" href="{{ asset('regime.css') }}">
+  <link rel="stylesheet" href="{{ asset('info.css') }}">
   <link rel="stylesheet" href="{{ asset('cartera.css') }}">
   <link rel="stylesheet" href="{{ asset('cartera-map.css') }}">
   <link rel="stylesheet" href="{{ asset('ciclo.css') }}">
@@ -62,19 +63,19 @@
 
         <!-- de dónde sale el resultado -->
         <section class="hero cart-hero" data-card="cifras">
-          <div><div class="lbl">Invertido (abierto)</div><div id="s-inv" class="big">—</div></div>
-          <div><div class="lbl">P&L no realizado</div><div id="s-unreal" class="big">—</div><div id="s-unrealpct" class="mut small"></div></div>
+          <div><div class="lbl" data-info="Invertido (abierto)">Invertido (abierto)</div><div id="s-inv" class="big">—</div></div>
+          <div><div class="lbl" data-info="P&L no realizado">P&L no realizado</div><div id="s-unreal" class="big">—</div><div id="s-unrealpct" class="mut small"></div></div>
           <!-- El realizado se puede leer con dos criterios de coste y NO dan lo
                mismo en una venta parcial. El selector no es un adorno: el número de
                la izquierda es el de la cartera y el de la derecha el de la
                declaración, y hasta ahora sólo se veía uno sin decir cuál. -->
-          <div><div class="lbl">P&L realizado
+          <div><div class="lbl" data-info="P&L realizado">P&L realizado
               <span class="seg mini" id="real-mode" role="group" aria-label="Criterio de coste">
                 <button type="button" data-mode="avg" class="on" title="Coste medio ponderado — como se lee una cartera">Medio</button>
                 <button type="button" data-mode="fifo" title="Primera entrada, primera salida — el criterio de la ley española para valores homogéneos">FIFO</button>
               </span></div>
             <div id="s-real" class="big">—</div><div id="s-realnote" class="mut small"></div></div>
-          <div><div class="lbl">Dividendos cobrados</div><div id="s-income" class="big">—</div><div id="s-incomenote" class="mut small"></div></div>
+          <div><div class="lbl" data-info="Dividendos cobrados">Dividendos cobrados</div><div id="s-income" class="big">—</div><div id="s-incomenote" class="mut small"></div></div>
         </section>
 
         <!-- Alta manual: en segundo lugar, nada más leer el estado. Es lo ÚNICO
@@ -554,5 +555,7 @@
   <script src="{{ asset('ciclo.js') }}"></script>
   <script src="{{ asset('liquidez.js') }}"></script>
   <script src="{{ asset('orden.js') }}"></script>
+  <script src="{{ asset('info-textos.js') }}"></script>
+  <script src="{{ asset('info.js') }}"></script>
 </body>
 </html>

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Comité de Inversión</title>
   <link rel="stylesheet" href="{{ asset('regime.css') }}">
+  <link rel="stylesheet" href="{{ asset('info.css') }}">
   <link rel="stylesheet" href="{{ asset('comite.css') }}">
 </head>
 <body>
@@ -111,5 +112,7 @@
      parser never decodes. `tojson` is the correct escaper for this context. #}
   <script nonce="{{ csp_nonce() }}">window.__TICKERS__ = {{ curated|tojson }};</script>
   <script src="{{ asset('comite.js') }}"></script>
+  <script src="{{ asset('info-textos.js') }}"></script>
+  <script src="{{ asset('info.js') }}"></script>
 </body>
 </html>

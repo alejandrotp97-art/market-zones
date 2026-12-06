@@ -958,3 +958,7 @@ como movimientos: un futuro no es poseer el activo. La tarjeta «Futuros (OKX)»
 Sin claves responde 400 y la tarjeta no aparece. Una instancia con base propia
 (`CARTERA_DB`) nunca usa las claves del propietario: necesita su propio
 `CARTERA_OKX_ENV`.
+
+## Botón «i» de las tarjetas
+
+Cada tarjeta de todas las páginas lleva una «i» junto al título que abre un globo con qué mide, en una o dos frases. Los textos están en `static/info-textos.js` (clave = principio del título visible o `data-info`; gana la más larga); el componente es `static/info.js`. Una tarjeta nueva necesita su texto: `tests/test_info_tarjetas.py` falla si falta.

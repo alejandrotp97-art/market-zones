@@ -373,7 +373,7 @@
     const maxc = Math.max(...rows.map((r) => r.contrib), 1e-9);
     const pcts = roundPercents(rows.map((r) => r.weight));
     const head =
-      `<div class="compo-head"><span>Cómo se arma el score</span>` +
+      `<div class="compo-head"><span data-info="Cómo se arma el score · zonas">Cómo se arma el score</span>` +
       `<span>bruto <b>${total.toFixed(1)}</b> · zona EMA(7) <b>${s.score != null ? s.score.toFixed(1) : "—"}</b></span></div>`;
     const body = rows.map((r, i) => {
       const col = colorForScore(r.val);

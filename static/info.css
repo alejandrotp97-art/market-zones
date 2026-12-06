@@ -1,0 +1,15 @@
+/* Botón «i» de las tarjetas y su globo. Los colores vienen de la hoja de cada
+   página (--border, --panel, --text, --muted); los valores de respaldo sirven
+   para el tema oscuro. */
+.info-i{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;
+  margin-left:7px;padding:0;border:1px solid var(--border,#252b35);border-radius:50%;
+  background:transparent;color:var(--muted,#8b90a0);font:italic 700 10.5px Georgia,serif;
+  line-height:1;cursor:pointer;vertical-align:middle;flex:none;}
+.info-i:hover,.info-i[aria-expanded="true"]{color:var(--text,#e7e9ee);border-color:var(--muted,#8b90a0);}
+.info-i:focus-visible{outline:2px solid var(--accent,#4a90d9);outline-offset:2px;}
+.info-pop{position:absolute;z-index:1000;max-width:320px;padding:10px 12px;
+  background:var(--panel,#13161c);color:var(--text,#e7e9ee);border:1px solid var(--border,#252b35);
+  border-radius:8px;box-shadow:0 6px 24px rgba(0,0,0,.25);font:12.5px/1.45 var(--sans,system-ui,sans-serif);
+  text-transform:none;letter-spacing:normal;}
+.info-pop b{display:block;font-size:12px;margin-bottom:4px;}
+.info-pop p{margin:0;color:var(--muted,#8b90a0);}

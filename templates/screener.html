@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Screener de Régimen</title>
   <link rel="stylesheet" href="{{ asset('regime.css') }}">
+  <link rel="stylesheet" href="{{ asset('info.css') }}">
   <link rel="stylesheet" href="{{ asset('screener.css') }}">
 </head>
 <body>
@@ -20,7 +21,7 @@
     </nav>
     <header class="top">
       <div class="titles">
-        <h1>Screener de Régimen</h1>
+        <h1 data-info="Screener de Régimen">Screener de Régimen</h1>
         <div class="sub">Estado estructural de <span id="n-assets">—</span> activos · <b>exceso a 6m</b> sobre el mercado ·
           click en cabecera para ordenar</div>
       </div>
@@ -57,5 +58,7 @@
      the tag. #}
   <script nonce="{{ csp_nonce() }}">window.__TICKERS__ = {{ curated|tojson }};</script>
   <script src="{{ asset('screener.js') }}"></script>
+  <script src="{{ asset('info-textos.js') }}"></script>
+  <script src="{{ asset('info.js') }}"></script>
 </body>
 </html>
