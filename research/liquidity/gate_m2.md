@@ -49,9 +49,9 @@ month. In-sample 2009–2019, out-of-sample 2020 → end. BTC starts 2014-09.
 
 ## Result (2026-12-06, data through 2026-10, run after d3b9f13)
 
-Bug found before reading the verdict: dates before BTC existed took BTC's first
+Bug found in the first run (spotted from the BTC sample size): dates before BTC existed took BTC's first
 close as entry (BTC n_is 132 instead of 63). Fixed (`entry_t < first close` →
-no entry) and rerun; the numbers below are the fixed run. SPX/NDX unaffected.
+no entry) and rerun; the numbers below are the fixed run. SPX/NDX unaffected; the verdict (1/12) is the same in both runs.
 
 **1/12 cells pass → verdict: context-only.** Only `M2_GLB lead0 SPX` passes
 (IC IS +0.195, OOS +0.340, placebo p 0.000, partial +0.435).
