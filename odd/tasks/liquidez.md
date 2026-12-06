@@ -17,11 +17,11 @@ Delivery: ask-on-risk. Test runner: `.venv/bin/python -m pytest -o addopts="" -q
 | T0 | S3 | inline | done | gate 4a4c2d4; 1/12 pass → context-only (`research/liquidity/results.json`) |
 | T0b | S3 | inline | done | M2 gate d3b9f13; 1/12 pass → context-only; signal = dollar (`results_m2.json`) |
 | T0c | S3 | inline | done | China gate a5bf795; 0/9 pass → context-only (`results_china.json`) |
-| T1 | S1 | — | pending | F1 data sources in `macro/sources.py` |
-| T2 | S1 | — | pending | F2 net liquidity + attribution |
-| T3 | S1 | — | pending | F3 regime |
-| T4 | S1 | — | pending | F4 card on /cartera + context line |
-| T5 | S1 | — | pending | F5 timer + Telegram text alerts |
+| T1 | S1,S4 | inline | done | c5bd09a — China M2 (Eastmoney) + stablecoins in `macro/sources.py`, 10 tests |
+| T2 | S1,S4 | inline | done | 52573d4 — `macro/liquidity.py` net liquidity + 9 actors |
+| T3 | S1,S4 | inline | done | 52573d4 — regime (tension = SOFR>IORB median 5d; else percentile 70/30) |
+| T4 | S1,S4 | inline | done | 94164b5 card + API, 1e8f149 context line on `/`; screenshots checked |
+| T5 | S1,S4 | inline | done | 87a050a — units in repo, NOT installed (live checkout is on another branch) |
 
 ## Log
 
@@ -31,3 +31,4 @@ Delivery: ask-on-risk. Test runner: `.venv/bin/python -m pytest -o addopts="" -q
 - L4 (2026-12-06) — "Has usado las curvas M2 por ejemplo?" / "sí, monta la prueba con M2". New pre-registered gate `gate_m2.md` (d3b9f13). Global M2 = US+EZ+JP+UK in USD; China excluded (no current free source). Result 1/12 → context-only. US M2 and the 3-month-lead claim fail everywhere; the global-M2 edge disappears at constant FX → it is the dollar. Next: T1 unless the user changes direction.
 - L5 (2026-12-06) — "Busca maneras indirectas de añadir la liquidez que china incorpora al sistema, no podemos dejarla atras" / "sí, monta la prueba con China". China M2 from Eastmoney (matches NBS within 0.0012 %), BIS credit impulse from FRED. 0/9 pass → context-only. Credit impulse is the only one positive IS and OOS on SPX/NDX/BTC but placebo p 0.18–0.30. China stays in the attribution as its own actor. Next: T1.
 - L6 (2026-12-06) — /goal "prosigue con todas las secciones": start T1–T5.
+- L7 (2026-12-06) — T1–T5 done in worktree `~/bots/market-zones-liquidez` (the live panels :8771/:8782/:8783 run from `~/bots/market-zones`, which I had switched to this branch for 19 min, 13:09–13:28 UTC; restored to `feat/fiscalidad-avanzada`, no restart or timer run in that window). Suite 949 passed. Live data 2026-12-02: net 5,774 bn, regime Tensión (SOFR 3.93 vs IORB 3.90, median spread 9 bp). Pending (user decision): merge into the deployed branch, then install `market-zones-liquidez.{service,timer}` adding the Telegram Environment lines from market-zones-alertas.
