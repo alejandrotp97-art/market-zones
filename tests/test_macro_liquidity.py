@@ -152,3 +152,44 @@ def test_a_single_month_end_spike_is_not_tension():
     d = base_data()
     d["SOFR"][-1] = (d["SOFR"][-1][0], 4.10)                 # one day +20 bp
     assert L.compute(d)["regime"]["key"] != "tension"
+
+
+def test_main_avisa_solo_si_cambia_el_regimen(monkeypatch):
+    prev = L.compute(base_data())                          # neutral
+    d = base_data()
+    d["SOFR"] = [(day, 3.95) for day, _ in d["SOFR"]]
+    now = L.snapshot(d, [])                                  # tension
+    sent = []
+    monkeypatch.setattr(L, "read_snapshot", lambda path=None: prev)
+    monkeypatch.setattr(L, "refresh", lambda cache=None: now)
+    monkeypatch.setattr(L, "notify", sent.append)
+    assert L.main() == 0 and len(sent) == 1 and "Neutral → Tensión" in sent[0]
+    monkeypatch.setattr(L, "read_snapshot", lambda path=None: now)
+    assert L.main() == 0 and len(sent) == 1
+
+
+def test_notify_sin_credenciales_no_sale_a_la_red(monkeypatch, capsys):
+    monkeypatch.delenv("MZ_TELEGRAM_TOKEN", raising=False)
+    monkeypatch.delenv("MZ_TELEGRAM_CHAT_ID", raising=False)
+    monkeypatch.setattr(L.urllib.request, "urlopen", lambda *a, **k: pytest.fail("red"))
+    L.notify("hola")
+    assert "hola" in capsys.readouterr().out
+
+
+def test_main_sin_series_basicas_sale_con_1(monkeypatch):
+    monkeypatch.setattr(L, "read_snapshot", lambda path=None: None)
+
+    def roto(cache=None):
+        raise L.LiquidityError("Faltan series básicas: WALCL")
+
+    monkeypatch.setattr(L, "refresh", roto)
+    assert L.main() == 1
+
+
+def test_las_unidades_de_systemd_ejecutan_el_modulo_a_diario():
+    import os
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    svc = open(os.path.join(root, "market-zones-liquidez.service"), encoding="utf-8").read()
+    tmr = open(os.path.join(root, "market-zones-liquidez.timer"), encoding="utf-8").read()
+    assert "-m macro.liquidity" in svc and "MZ_TELEGRAM_TOKEN=..." in svc
+    assert "OnCalendar=*-*-* 16:15 Europe/Madrid" in tmr and "Persistent=true" in tmr
