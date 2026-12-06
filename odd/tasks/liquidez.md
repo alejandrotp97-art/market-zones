@@ -13,7 +13,7 @@ Delivery: ask-on-risk. Test runner: `.venv/bin/python -m pytest -o addopts="" -q
 
 | ID | Specs | Route | Status | Evidence |
 |----|-------|-------|--------|----------|
-| T0 | S3 | inline | in progress | gate pre-registered; study `research/liquidity/` |
+| T0 | S3 | inline | done | gate 4a4c2d4; 1/12 pass → context-only (`research/liquidity/results.json`) |
 | T1 | S1 | — | pending | F1 data sources in `macro/sources.py` |
 | T2 | S1 | — | pending | F2 net liquidity + attribution |
 | T3 | S1 | — | pending | F3 regime |
@@ -24,3 +24,4 @@ Delivery: ask-on-risk. Test runner: `.venv/bin/python -m pytest -o addopts="" -q
 
 - L1 (2026-12-06) — "Ahora me gustaria incorporar a nuestras zonas de mercado la liquidez que hay ahora en el sistema, saber quiene está metiendo liquidez y quien la está drenando, busca información sobre esto y crea un plan para realizar un indicador de la liquidez"
 - L2 (2026-12-06) — "sí, empieza con F0". Snapshot that day (FRED, no key): WALCL 6.738T, TGA 963B, RRP 0.5B → net ≈ 5.775T; SOFR 3.93 > IORB 3.90; stablecoins 278B (DefiLlama). Fed RMPs paused since Aug 2026, confirmed through mid-December.
+- L3 (2026-12-06) — F0 run: 1/12 cells pass → liquidity is CONTEXT ONLY, never scored. Only NL_US 4w→SPX passes. 13w relationship is negative 2009–2019 and strong since 2020 (also 2022+): regime-dependent. NL_GLB 13w BTC strongest but fails the clock check (0.33). Next step: T1 (F1 data) unless the user changes direction.
