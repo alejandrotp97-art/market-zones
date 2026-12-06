@@ -224,6 +224,42 @@ se mueve, igual para todas las instancias. Código en `macro/` (Blueprint
 
 ---
 
+### Liquidez (2026-12-06)
+
+`GET /api/cartera/liquidez` — cuánta liquidez hay en el sistema y **quién la
+mete y quién la drena**. Es **contexto**: no entra en la puntuación de las
+zonas. Tres pruebas fijadas de antemano (`research/liquidity/gate.md`,
+`gate_m2.md`, `gate_china.md`) no le encontraron poder predictivo suficiente
+(1/12, 1/12 y 0/9 celdas). Código en `macro/liquidity.py`; la ruta vive en el
+mismo Blueprint que el ciclo (`macro/web.py`).
+
+* **Liquidez neta** = balance de la Fed (`WALCL`) − cuenta del Tesoro
+  (`WTREGEN`) − repo inverso (`RRPONTSYD`), en miles de millones de USD.
+* **Actores**, cambio a 4 y 13 semanas; positivo = inyecta, negativo = drena:
+  Fed, Tesoro, repo inverso, bancos (`TOTBKCR`), BCE y BoJ (a tipo de cambio
+  de HOY, para medir al banco y no a la divisa), China (M2), stablecoins y el
+  dólar (índice amplio de la Fed, en %). BoJ y China son mensuales y sin
+  desestacionalizar: se da el ritmo medio del último año.
+* **China**: M2 de Eastmoney (la NBS da 403 a este servidor y FRED la dejó en
+  2019; cuadra con la NBS al 0,001 %) e impulso de crédito del BIS
+  (`CRDQCNAPABIS`), marcado **no validado**.
+* **Régimen**: **Tensión** si el SOFR cotiza por encima del tipo de las
+  reservas (mediana de 5 sesiones > 0,5 pb); si no, Expansión / Neutral /
+  Contracción según el percentil del cambio a 13 semanas de la liquidez neta
+  en su historia (≥ 70 / ≤ 30).
+* **Dónde está el dinero líquido** (stocks, no flujos): por sector en EE. UU.
+  según las Cuentas Financieras de la Fed (Z.1, trimestral): familias y
+  organizaciones sin ánimo de lucro, empresas, gobiernos estatales y locales,
+  Gobierno federal y resto del mundo; depósitos y efectivo + participaciones
+  en fondos monetarios. Aparte, el total de los fondos monetarios (OFR,
+  mensual; no se suma, una parte ya está en los sectores) y el crédito en
+  dólares a no bancos fuera de EE. UU. (BIS, trimestral), que además es un
+  actor más en las barras.
+* **Foto diaria** en `data/macro/liquidez.json`; el panel la recalcula si
+  tiene más de 26 h (6 h si alguna fuente vino de disco). En el panel de
+  activos (`/`) aparece una línea «Liquidez del sistema: …  (contexto, no
+  puntúa)».
+
 ## 5. La pantalla, en orden
 
 Dos columnas. A la izquierda lo que necesita **ancho de verdad** —el gráfico,
@@ -264,6 +300,8 @@ Código: `static/orden.js` y `static/orden.css`.
    la escala va por el percentil 95 y lo que se sale (el COVID) se recorta y se
    rotula con su valor real. Debajo, fase y probabilidades, alarmas, pilares
    desplegables, la tabla de tramos y los titulares.
+   Debajo, la tarjeta **Liquidez**: régimen, liquidez neta (1A · 3A · 5A · 10A · 20A) y las
+   barras de quién mete y quién drena a 13 semanas (contexto, no puntúa).
 5. **Rentabilidad** — TWR, TIR, acumulado; la frase que sale de restarlos;
    caída máxima, caída actual, volatilidad y Sharpe; desglose por año; y la
    comparación con el índice.
@@ -574,6 +612,7 @@ Ordenados por lo que aportarían a quien tiene dinero dentro.
 | `market-zones-cartera-backup.timer` | 05:15 UTC | copia en línea de SQLite, verificada, 14 estados **distintos** |
 | `market-zones-alertas.timer` | 23:30 UTC | avisa al entrar o salir de una zona extrema |
 | `market-zones-ciclo.timer` | domingo 07:30 (Madrid) | foto **semanal** del ciclo en `data/macro/ciclo.json`; el panel sólo la recalcula si tiene más de 8 días |
+| `market-zones-liquidez.timer` | 16:15 (Madrid) | foto **diaria** de liquidez en `data/macro/liquidez.json`; avisa por Telegram (texto) si cambia el régimen |
 
 - La copia usa `Connection.backup()`, **no `cp`**: la base está viva y un `cp` a
   mitad de escritura da un fichero que abre sin quejarse y al que le faltan

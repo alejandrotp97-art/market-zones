@@ -1,0 +1,35 @@
+[Unit]
+Description=market-zones - foto diaria de liquidez (FRED, Eastmoney, DefiLlama) y aviso de cambio de regimen. Escribe data/macro/liquidez.json.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/alex/bots/market-zones
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/alex/bots/market-zones/.venv/bin/python -m macro.liquidity
+
+# 14 series de FRED, el M2 chino y las stablecoins (6 en paralelo). Medido: unos
+# segundos con la cache vacia; cada peticion corta a los 30 s y usa la copia de
+# disco, asi que el margen cubre varias caidas seguidas.
+TimeoutStartSec=300
+ProtectSystem=strict
+PrivateTmp=true
+NoNewPrivileges=true
+MemoryHigh=200M
+MemoryMax=400M
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=market-zones-liquidez
+
+# Aviso por Telegram (solo texto) cuando cambia el regimen. Sin estas dos
+# variables el aviso solo queda en el journal. Usar las mismas que
+# market-zones-alertas.service, anadidas al instalar (nunca en el repo):
+#   Environment=MZ_TELEGRAM_TOKEN=...
+#   Environment=MZ_TELEGRAM_CHAT_ID=...
+#
+# Instalar:
+#   cp market-zones-liquidez.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now market-zones-liquidez.timer
+# Probar ahora:  systemctl --user start market-zones-liquidez.service

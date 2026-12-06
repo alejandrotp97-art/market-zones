@@ -153,3 +153,109 @@ def oecd_cli(cache: Cache, areas: tuple[str, ...] = ("USA", "G20"),
     url = OECD_CLI_URL.format(areas="+".join(areas), start=start)
     got = cache.get("oecd-cli-" + "-".join(areas), url, parse_oecd_csv)
     return parse_oecd_csv(got.text), got
+
+
+# --- Liquidez -----------------------------------------------------------------
+# M2 de China: la web de la NBS responde 403 a este servidor y FRED dejó de
+# publicarla en 2019. Eastmoney (agregador, no oficial) la da entera desde 2008
+# y cuadra con la NBS al 0,001 % (research/liquidity/gate_china.md). Unidad:
+# cientos de millones de yuanes, fin de mes, sin desestacionalizar.
+EASTMONEY_M2_URL = ("https://datacenter-web.eastmoney.com/api/data/v1/get?reportName="
+                    "RPT_ECONOMY_CURRENCY_SUPPLY&columns=REPORT_DATE,BASIC_CURRENCY"
+                    "&pageSize=500&sortColumns=REPORT_DATE&sortTypes=-1")
+STABLECOINS_URL = "https://stablecoins.llama.fi/stablecoincharts/all"
+
+
+def parse_eastmoney_m2(text: str) -> Series:
+    try:
+        rows = json.loads(text)["result"]["data"]
+    except (ValueError, KeyError, TypeError):
+        raise SourceError("Eastmoney no devolvió la serie de M2") from None
+    out = []
+    for r in rows or []:
+        v = r.get("BASIC_CURRENCY")
+        if v is None:
+            continue
+        out.append((str(r["REPORT_DATE"])[:7] + "-01", float(v)))
+    if not out:
+        raise SourceError("Eastmoney devolvió la serie de M2 vacía")
+    out.sort()
+    return out
+
+
+def parse_stablecoins(text: str) -> Series:
+    """Oferta total de stablecoins en USD, en miles de millones, por día (UTC)."""
+    try:
+        rows = json.loads(text)
+        out = [(time.strftime("%Y-%m-%d", time.gmtime(int(r["date"]))),
+                float(r["totalCirculatingUSD"]["peggedUSD"]) / 1e9) for r in rows]
+    except (ValueError, KeyError, TypeError):
+        raise SourceError("DefiLlama no devolvió la serie de stablecoins") from None
+    if not out:
+        raise SourceError("DefiLlama devolvió la serie de stablecoins vacía")
+    out.sort()
+    return out
+
+
+def china_m2(cache: Cache) -> tuple[Series, Fetched]:
+    got = cache.get("eastmoney-m2-cn", EASTMONEY_M2_URL, parse_eastmoney_m2)
+    return parse_eastmoney_m2(got.text), got
+
+
+def stablecoins(cache: Cache) -> tuple[Series, Fetched]:
+    got = cache.get("defillama-stablecoins", STABLECOINS_URL, parse_stablecoins)
+    return parse_stablecoins(got.text), got
+
+
+# BIS, indicadores de liquidez global (trimestral, unos 5 meses de retraso).
+# Crédito en dólares a no bancos FUERA de EE. UU.; la clave sigue el orden
+# FREQ.CURR_DENOM.BORROWERS_CTY.BORROWERS_SECTOR.LENDERS_SECTOR.L_POS_TYPE.L_INSTR.UNIT.
+BIS_GLI_URL = "https://stats.bis.org/api/v1/data/WS_GLI/{key}/all?format=csv"
+BIS_USD_OUTSIDE_US = "Q.USD.3P.N.A.I.B.USD"
+# OFR (Office of Financial Research): activos totales de TODOS los fondos
+# monetarios (minoristas e institucionales; los de FRED se dejaron de publicar
+# en 2021). Mensual, en dólares.
+OFR_URL = "https://data.financialresearch.gov/v1/series/timeseries?mnemonic={mnemonic}"
+OFR_MMF_TOTAL = "MMF-MMF_TOT-M"
+
+
+def parse_bis_csv(text: str) -> Series:
+    """Trimestres AAAA-Qn → primer día del trimestre; millones → miles de millones."""
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames or not {"TIME_PERIOD", "OBS_VALUE"} <= set(reader.fieldnames):
+        raise SourceError("El BIS no devolvió un CSV SDMX")
+    out = []
+    for row in reader:
+        try:
+            year, q = row["TIME_PERIOD"].split("-Q")
+            mult = 10 ** (int(row.get("UNIT_MULT") or 6) - 9)
+            out.append((f"{int(year):04d}-{(int(q) - 1) * 3 + 1:02d}-01", float(row["OBS_VALUE"]) * mult))
+        except (ValueError, TypeError, AttributeError):
+            continue
+    if not out:
+        raise SourceError("El BIS devolvió la serie vacía")
+    out.sort()
+    return out
+
+
+def parse_ofr(text: str) -> Series:
+    """Pares [fecha, dólares] → miles de millones."""
+    try:
+        rows = json.loads(text)
+        out = [(str(d), float(v) / 1e9) for d, v in rows if v is not None]
+    except (ValueError, TypeError):
+        raise SourceError("La OFR no devolvió una serie") from None
+    if not out:
+        raise SourceError("La OFR devolvió la serie vacía")
+    out.sort()
+    return out
+
+
+def bis_gli(key: str, cache: Cache) -> tuple[Series, Fetched]:
+    got = cache.get(f"bis-gli-{key}", BIS_GLI_URL.format(key=key), parse_bis_csv)
+    return parse_bis_csv(got.text), got
+
+
+def ofr(mnemonic: str, cache: Cache) -> tuple[Series, Fetched]:
+    got = cache.get(f"ofr-{mnemonic}", OFR_URL.format(mnemonic=mnemonic), parse_ofr)
+    return parse_ofr(got.text), got
