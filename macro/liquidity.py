@@ -13,6 +13,9 @@ gate.md, gate_m2.md, gate_china.md) no encontraron poder predictivo suficiente
 - BoJ y M2 chino son mensuales y sin desestacionalizar: se da el RITMO del
   último año (cambio interanual / 12 por mes) para no confundir estacionalidad
   con inyección.
+- Bloque `global` (macro/liquidity_global.py): activos de los grandes bancos centrales
+  en USD y quién suma o resta a 13, 26 y 52 semanas. Aparte de lo anterior: no
+  cambia `actors`, `net` ni el régimen.
 - Régimen: Tensión si el SOFR cotiza por encima del tipo de las reservas (IORB)
   (mediana de las 5 últimas sesiones, > 0,5 pb);
   si no, Expansión / Neutral / Contracción según dónde cae el cambio a 13
@@ -25,6 +28,7 @@ from __future__ import annotations
 import bisect
 import datetime as dt
 import json
+import logging
 import math
 import os
 import sys
@@ -34,6 +38,7 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+from . import liquidity_global as G
 from . import sources as S
 
 SNAPSHOT_PATH = os.path.join(S.DEFAULT_DIR, "liquidez.json")
@@ -70,6 +75,9 @@ REGIMES = {
     "contraction": "Contracción",
     "tension": "Tensión",
 }
+
+
+log = logging.getLogger(__name__)
 
 
 class LiquidityError(RuntimeError):
@@ -269,6 +277,15 @@ def _offshore(data) -> dict | None:
             "note": "Crédito en dólares a no bancos fuera de EE. UU. (BIS): préstamos y bonos."}
 
 
+def _global(data: dict, now: float | None) -> dict | None:
+    """Bloque `global`: nunca tumba la foto, aunque un banco venga roto."""
+    try:
+        return G.compute_global(data, now)
+    except Exception:
+        log.exception("no se pudo calcular la liquidez global")
+        return None
+
+
 def compute(data: dict, now: float | None = None) -> dict:
     missing = [k for k in CORE if not data.get(k)]
     if missing:
@@ -303,6 +320,7 @@ def compute(data: dict, now: float | None = None) -> dict:
         "holders": _holders(data),
         "money_funds": _money_funds(data),
         "offshore": _offshore(data),
+        "global": _global(data, now),
     }
 
 

@@ -57,3 +57,23 @@ def test_sin_foto_y_recalculo_roto_da_error_claro(cliente, monkeypatch):
 
 def test_el_ciclo_sigue_en_su_ruta(cliente):
     assert "/api/cartera/ciclo" in {r.rule for r in D.app.url_map.iter_rules()}
+
+
+def test_el_endpoint_sirve_el_bloque_global(cliente):
+    import json
+
+    from test_macro_liquidity_global import NOW, world
+
+    snap = L.snapshot(world(), [{"id": "WALCL", "ok": True, "stale": False, "fetched_at": NOW}],
+                      now=W.time.time())
+    L.write_snapshot(snap)
+    r = cliente.get("/api/cartera/liquidez")
+    g = r.get_json()["global"]
+    assert r.status_code == 200 and g["unit"] == "usd_bn" and g["windows"] == ["13w", "26w", "52w"]
+    assert [b["key"] for b in g["banks"]] == ["fed", "ecb", "boj"]
+    assert set(g["total"]) == {"value_bn", "coverage", "excluded_stale", "chg", "history"}
+    assert set(g["banks"][0]) >= {"key", "country", "bank", "currency", "freq", "as_of", "age_days", "stale",
+                                  "confidence", "note", "assets_local", "assets_usd_bn", "fx", "fx_as_of",
+                                  "chg", "history"}
+    assert set(g["banks"][0]["chg"]["13w"]) == {"usd_bn", "qty_bn", "fx_bn", "qty_pct", "state"}
+    assert r.get_json()["regime"]["key"] and len(json.dumps(g)) < 400_000
