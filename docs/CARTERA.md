@@ -351,24 +351,42 @@ mismo Blueprint que el ciclo (`macro/web.py`).
   unas semanas de retraso, `DEXCHUS` invertido; confianza «baja»). El **BoE
   queda fuera**: su total de activos semanal (IADB `RPWB75A`) se discontinuó
   en 2014 y el trimestral (`RPQB75A`) acaba en 2025T2; sin una serie al día no
-  se inventa. Rejilla semanal de miércoles con el último valor conocido
-  arrastrado. Por banco y ventana (13, 26 y 52 semanas; los mensuales, 3, 6 y
-  12 meses reales entre los fines de mes observados), con `A` el activo en
-  moneda local y `S` los USD por unidad local: `usd = A1·S1 − A0·S0`,
+  se inventa. Rejilla ÚNICA de miércoles para el total y las aportaciones: `t1` es el
+  último miércoles cubierto y `t0 = t1 − N` semanas (13, 26, 52); cada banco
+  aporta su nivel local arrastrado a ese miércoles y el tipo de cambio de ese
+  miércoles (arrastrado si falta). Con `A` el activo en moneda local y `S` los
+  USD por unidad local, la aportación de la rejilla es `usd = A1·S1 − A0·S0`,
   `qty = (A1 − A0)·S0` (lo que hizo el banco) y `fx = A1·(S1 − S0)` (lo que
-  hizo la divisa); `qty + fx = usd` exacto. `qty_pct` es `qty` sobre el balance
-  propio y decide el estado con una banda muerta de ±0,25 %: «suma», «resta»
-  o «plano». Un banco con el último dato de más de 14 días (semanal) o 75
-  (mensual) está **caducado**: sale en la lista con su nivel arrastrado, pero
-  sin cambios, y no entra en el total (`excluded_stale`). El total es la suma
-  de los bancos no caducados y reconcilia exacto con ellos; su historial sólo
-  cuenta las fechas en las que todos esos bancos tienen dato. Límites: el
-  total mezcla extremos distintos (miércoles frente a fines de mes) y balances
-  que no son comparables al céntimo (un banco con reservas en divisas mueve su
-  activo con la valoración); BoJ, SNB y PBoC van sin desestacionalizar. Lo que
-  no se puede calcular es `null`, y una fuente caída deja a su banco caducado
-  y en `sources.failed` sin tumbar la foto. Unos 110 KB de JSON con diez años
-  de historial semanal.
+  hizo la divisa); `qty + fx = usd` exacto. El total es la suma de los bancos
+  y coincide con el cambio de su propio historial entre `t0` y `t1`: cabecera
+  (`total.value_bn`, `total.as_of`), sparkline y barras cuadran por construcción
+  (`total.chg[w].pct = usd / historial[t0]`). Aparte, `qty_pct` y `state` son
+  la señal de POLÍTICA de cada banco, en su moneda y con su propia ventana
+  (`policy_from`, `policy_to`): los semanales usan la misma rejilla; los
+  mensuales, los fines de mes realmente observados 3, 6 y 12 meses atrás. Banda
+  muerta de ±0,25 %: «suma», «resta» o «plano». Por tanto la barra (rejilla)
+  y el estado (política) pueden no medir exactamente el mismo intervalo en un
+  banco mensual. Cada banco lleva `status`: `ok`; `stale` (último dato de más
+  de 14 días si es semanal, 75 si es mensual: sale en la lista con su nivel
+  arrastrado, sin cambios y fuera del total, en `excluded_stale`); o
+  `unavailable` (sin dato o sin tipo de cambio para valorarlo). `as_of` es el
+  miércoles de valoración y `data_date` la fecha de la última observación
+  usada. `total.partial` es `true` y `total.banks_missing` lista las claves
+  siempre que algún banco no está en el total (caducado o no disponible);
+  si no, `false` y `[]`. Payload: `total.history` son las últimas 156
+  semanas `[fecha, valor]` con un decimal (se calcula con diez años) y los
+  bancos no llevan historial; unos 10 KB de JSON. **PBoC**: sólo lo descarga
+  el timer diario (`python -m macro.liquidity`: 10 s por petición y unos 120 s
+  para toda la cadena; el primer arranque trae todos los años). La petición
+  web que recalcula la foto lee el PBoC sólo de la caché de disco y sin red;
+  si no hay copia, ese banco queda `unavailable` y el total `partial`. Los
+  enlaces del PBoC se resuelven con `urljoin` y sólo se aceptan
+  `https://www.pbc.gov.cn/…`; el cuerpo se lee con tope de 8 MB y sólo sus
+  fetchers aceptan GB2312. Límites: el total mezcla balances que no son
+  comparables al céntimo (un banco con reservas en divisas mueve su activo con
+  la valoración); BoJ, SNB y PBoC van sin desestacionalizar. Lo que no se
+  puede calcular es `null`, y una fuente caída deja a su banco `unavailable`
+  o caducado y en `sources.failed` sin tumbar la foto.
 * **Foto diaria** en `data/macro/liquidez.json`; el panel la recalcula si
   tiene más de 26 h (6 h si alguna fuente vino de disco). En el panel de
   activos (`/`) aparece una línea «Liquidez del sistema: …  (contexto, no

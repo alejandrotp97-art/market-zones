@@ -95,7 +95,8 @@ def api_liquidez():
         backing_off = time.time() - _liq_last_fail < RETRY_AFTER_S
         if not backing_off and _liq_lock.acquire(blocking=False):
             try:
-                snap = L.refresh()
+                # El PBoC sólo lo baja el timer diario: aquí, de disco y sin red.
+                snap = L.refresh(pboc_offline=True)
             except Exception:               # frontera de red y disco: nunca tumbar la página
                 _liq_last_fail = time.time()
                 log.exception("no se pudo recalcular la foto de liquidez")

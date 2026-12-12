@@ -326,14 +326,15 @@ def compute(data: dict, now: float | None = None) -> dict:
 
 # --- descarga, foto y avisos -------------------------------------------------
 
-def collect(cache: S.Cache) -> tuple[dict, list[dict]]:
+def collect(cache: S.Cache, pboc_offline: bool = False) -> tuple[dict, list[dict]]:
+    """`pboc_offline`: el PBoC sólo se lee de disco (camino web); lo baja el timer."""
     jobs = {sid: (lambda sid=sid: S.fred(sid, cache, start="2005-01-01")) for sid in FRED_IDS}
     jobs["CN_M2"] = lambda: S.china_m2(cache)
     jobs["STABLECOINS"] = lambda: S.stablecoins(cache)
     jobs["BIS_USD"] = lambda: S.bis_gli(S.BIS_USD_OUTSIDE_US, cache)
     jobs["MMF_TOTAL"] = lambda: S.ofr(S.OFR_MMF_TOTAL, cache)
     jobs["SNB_ASSETS"] = lambda: S.snb_assets(cache)
-    jobs["PBOC_ASSETS"] = lambda: S.pboc_assets(cache)
+    jobs["PBOC_ASSETS"] = lambda: S.pboc_assets(cache, offline=pboc_offline)
     data, status = {}, []
 
     def one(item):
@@ -374,8 +375,8 @@ def read_snapshot(path: str | None = None) -> dict | None:
         return None
 
 
-def refresh(cache: S.Cache | None = None) -> dict:
-    data, status = collect(cache or S.Cache())
+def refresh(cache: S.Cache | None = None, pboc_offline: bool = False) -> dict:
+    data, status = collect(cache or S.Cache(), pboc_offline=pboc_offline)
     return write_snapshot(snapshot(data, status))
 
 

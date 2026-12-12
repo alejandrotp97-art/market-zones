@@ -7,19 +7,23 @@ módulo: no entra en la puntuación de las zonas ni toca `actors`, `net` ni
 - Cada banco aporta el TOTAL DE ACTIVOS de su balance, pasado a miles de millones
   de USD. La Fed usa WALCL (activos totales): la liquidez neta de EE. UU. (la que
   descuenta el TGA y el repo inverso) NUNCA se suma al total global.
-- Rejilla semanal de miércoles; un valor se arrastra hacia delante (el último
-  conocido en esa fecha o antes). El tipo de cambio de cada extremo es el de la
-  fecha de ESE extremo.
-- Contribución de un banco en la ventana [t0, t1], con A el activo en moneda
-  local y S los USD por unidad local:
+- UNA sola rejilla semanal de miércoles para el total y las aportaciones. t1 es el
+  último miércoles cubierto; t0 = t1 − N semanas (13, 26, 52). Cada banco aporta su
+  nivel local arrastrado hasta ese miércoles y el tipo de cambio de ese miércoles
+  (también arrastrado). Con A el activo local y S los USD por unidad local:
       usd = A1·S1 − A0·S0      qty = (A1 − A0)·S0      fx = A1·(S1 − S0)
-  y qty + fx = usd exacto: `qty` es lo que hizo el banco, `fx` lo que hizo la
-  divisa. `qty_pct` es qty sobre el balance propio en t0 (en % de su moneda).
-- Los bancos mensuales encajan t0 y t1 en los fines de mes realmente observados
-  (cambio real a 3, 6 y 12 meses, no el ritmo medio del último año).
-- Un banco está CADUCADO (stale) si su último dato tiene más de 14 días (semanal)
-  o 75 (mensual), o si no hay dato ni tipo de cambio. Se lista, con su nivel
-  arrastrado, pero no entra en el total (`excluded_stale`) y no da cambios.
+  y qty + fx = usd exacto. La suma de los bancos es el cambio del historial del total
+  entre t0 y t1: cabecera, sparkline y barras cuadran por construcción.
+- `qty_pct` y `state` son la señal de POLÍTICA del banco, en su propia moneda y con su
+  propia ventana (`policy_from`, `policy_to`): los semanales usan la rejilla; los
+  mensuales, los fines de mes realmente observados 3, 6 y 12 meses atrás. Banda
+  muerta de ±0,25 %.
+- Estado de cada banco (`status`): "ok"; "stale" si su último dato tiene más de 14 días
+  (semanal) o 75 (mensual): sale en la lista, sin cambios y fuera del total
+  (`excluded_stale`); "unavailable" si no hay dato o no hay tipo de cambio para
+  valorarlo. Todo banco que no es "ok" va en `total.banks_missing` y pone
+  `total.partial` a true.
+- Se publican 156 semanas (3 años) del total; por banco no hay historial.
 - Lo que no se puede calcular es null; nunca se inventa.
 """
 from __future__ import annotations
@@ -37,7 +41,8 @@ DEAD_BAND_PCT = 0.25
 WINDOWS = {"13w": 13, "26w": 26, "52w": 52}      # semanas; los mensuales usan 3, 6 y 12 meses
 MONTHS = {"13w": 3, "26w": 6, "52w": 12}
 STALE_DAYS = {"weekly": 14, "monthly": 75}
-HISTORY_WEEKS = 10 * 52
+HISTORY_WEEKS = 10 * 52          # cálculo interno
+OUT_WEEKS = 156                  # lo que se publica: tres años
 WEDNESDAY = 2
 
 # key, país, banco, divisa, frecuencia, serie de activos, factor a miles de millones
@@ -138,58 +143,64 @@ def _state(qty_pct: float | None, stale: bool) -> str | None:
     return "flat"
 
 
-def _empty_chg(stale: bool) -> dict:
-    return {w: {"usd_bn": None, "qty_bn": None, "fx_bn": None, "qty_pct": None,
-                "state": "stale" if stale else None} for w in WINDOWS}
+def _empty_chg(state: str | None) -> dict:
+    return {w: {"usd_bn": None, "qty_bn": None, "fx_bn": None, "qty_pct": None, "state": state,
+                "policy_from": None, "policy_to": None} for w in WINDOWS}
 
 
-def _endpoints(spec, obs, t1: str, window: str) -> tuple[str, str] | None:
-    """Fechas (t0, t1) de la ventana: rejilla semanal o fines de mes observados."""
+def _price(spec, obs, fx, date: str):
+    """(nivel local, USD por unidad) arrastrados a `date`, o None si falta alguno."""
+    p = _asof(obs, date)
+    if p is None:
+        return None
+    local = p[1] * spec["scale"]
+    if spec["fx"] is None:
+        return local, 1.0
+    q = _asof(fx, date) if fx else None
+    return (local, q[1]) if q else None
+
+
+def _grid_change(spec, obs, fx, t1: str, window: str):
+    """Aportación en la rejilla única [t0, t1]: usd, qty, fx (exactos) y el valor inicial."""
+    t0 = (_d(t1) - dt.timedelta(weeks=WINDOWS[window])).isoformat()
+    a, b = _price(spec, obs, fx, t0), _price(spec, obs, fx, t1)
+    if a is None or b is None:
+        return None
+    (l0, s0), (l1, s1) = a, b
+    return {"usd": l1 * s1 - l0 * s0, "qty": (l1 - l0) * s0, "fx": l1 * (s1 - s0),
+            "start": l0 * s0}
+
+
+def _policy(spec, obs, t1: str, window: str):
+    """Señal de política (qty_pct, desde, hasta) en moneda local, o None.
+
+    Semanales: la misma rejilla. Mensuales: fines de mes realmente observados
+    (3, 6 y 12 meses atrás), no los miércoles."""
     if spec["freq"] == "weekly":
-        return (_d(t1) - dt.timedelta(weeks=WINDOWS[window])).isoformat(), t1
+        t0 = (_d(t1) - dt.timedelta(weeks=WINDOWS[window])).isoformat()
+        p0, p1 = _asof(obs, t0), _asof(obs, t1)
+        if p0 is None or p1 is None or not p0[1]:
+            return None
+        return (p1[1] - p0[1]) / p0[1] * 100, t0, t1
     last = _asof(obs, t1)
     if last is None:
         return None
     e1 = last[0]
     e0 = _month_end_back(e1, MONTHS[window])
-    return e0, e1
-
-
-def _change(spec, obs, fx, t1: str, window: str):
-    """(usd, qty, fx, qty_pct, A0·S0) en la ventana, o None si falta algún extremo."""
-    ends = _endpoints(spec, obs, t1, window)
-    if ends is None:
+    have = dict(obs)
+    if e0 not in have or e1 not in have or not have[e0]:
         return None
-    t0, t1w = ends
-    if spec["freq"] == "monthly":
-        have = dict(obs)
-        if t0 not in have or t1w not in have:        # sólo fines de mes realmente observados
-            return None
-        a0, a1 = have[t0] * spec["scale"], have[t1w] * spec["scale"]
-    else:
-        p0, p1 = _asof(obs, t0), _asof(obs, t1w)
-        if p0 is None or p1 is None:
-            return None
-        a0, a1 = p0[1] * spec["scale"], p1[1] * spec["scale"]
-    qty_pct = (a1 - a0) / a0 * 100 if a0 else None
-    if spec["fx"] is None:
-        s0 = s1 = 1.0
-    else:
-        q0, q1 = (_asof(fx, t0) if fx else None), (_asof(fx, t1w) if fx else None)
-        if q0 is None or q1 is None:
-            return {"usd": None, "qty": None, "fx": None, "qty_pct": qty_pct, "start": None}
-        s0, s1 = q0[1], q1[1]
-    return {"usd": a1 * s1 - a0 * s0, "qty": (a1 - a0) * s0, "fx": a1 * (s1 - s0),
-            "qty_pct": qty_pct, "start": a0 * s0}
+    return (have[e1] - have[e0]) / have[e0] * 100, e0, e1
 
 
 def _bank(spec: dict, data: dict, grid: list[str], ref: dt.date) -> tuple[dict, dict]:
-    """(fila pública, contabilidad interna con el valor inicial de cada ventana)."""
+    """(fila pública, contabilidad interna: historial en USD y valor inicial por ventana)."""
     row = {"key": spec["key"], "country": spec["country"], "bank": spec["bank"],
-           "currency": spec["currency"], "freq": spec["freq"], "as_of": None, "age_days": None,
-           "stale": True, "confidence": spec["confidence"], "note": spec["note"],
+           "currency": spec["currency"], "freq": spec["freq"], "status": "unavailable",
+           "as_of": None, "data_date": None, "age_days": None,
+           "stale": False, "confidence": spec["confidence"], "note": spec["note"],
            "assets_local": None, "assets_usd_bn": None, "fx": None, "fx_as_of": None,
-           "chg": _empty_chg(True), "history": []}
+           "chg": _empty_chg(None)}
     obs = _clean(data.get(spec["src"]))
     if spec["freq"] == "monthly":
         obs = sorted({_month_end(d): v for d, v in obs}.items())
@@ -199,52 +210,55 @@ def _bank(spec: dict, data: dict, grid: list[str], ref: dt.date) -> tuple[dict, 
         return row, {}
     fx = _fx_series(data, spec)
     age = (ref - _d(last[0])).days
-    no_fx = spec["fx"] is not None and fx is None
-    stale = age > STALE_DAYS[spec["freq"]] or no_fx
-    row.update(as_of=last[0], age_days=age, stale=stale, assets_local=last[1] * spec["scale"])
-    if no_fx:
+    row.update(as_of=t1, data_date=last[0], age_days=age, assets_local=last[1] * spec["scale"])
+    price = _price(spec, obs, fx, t1)
+    if price is None:                                   # sin tipo de cambio no hay USD
         row["note"] += " Sin tipo de cambio: no entra en el total."
-    f1 = _asof(fx, t1) if fx else None
+        return row, {}
     if spec["fx"] is None:
-        row["fx"], row["assets_usd_bn"] = 1.0, row["assets_local"]
-    elif f1 is not None:
+        row.update(fx=1.0, assets_usd_bn=row["assets_local"])
+    else:
+        f1 = _asof(fx, t1)
         row.update(fx=f1[1], fx_as_of=f1[0], assets_usd_bn=row["assets_local"] * f1[1])
-    hist = []
+    stale = age > STALE_DAYS[spec["freq"]]
+    row.update(status="stale" if stale else "ok", stale=stale)
+    if stale:
+        row["chg"] = _empty_chg("stale")
+        return row, {}
+    hist, start, chg = {}, {}, {}
     for d in grid[-HISTORY_WEEKS:]:
-        p = _asof(obs, d)
-        if p is None:
-            continue
-        local = p[1] * spec["scale"]
-        if spec["fx"] is None:
-            usd = local
-        else:
-            q = _asof(fx, d) if fx else None
-            usd = local * q[1] if q else None
-        hist.append([d, round(local, 3), None if usd is None else round(usd, 3)])
-    row["history"] = hist
-    start = {}
-    chg = {}
+        p = _price(spec, obs, fx, d)
+        if p is not None:
+            hist[d] = p[0] * p[1]
     for w in WINDOWS:
-        c = None if stale else _change(spec, obs, fx, t1, w)
-        if c is None:
-            chg[w] = {"usd_bn": None, "qty_bn": None, "fx_bn": None, "qty_pct": None,
-                      "state": _state(None, stale)}
-            continue
-        chg[w] = {"usd_bn": c["usd"], "qty_bn": c["qty"], "fx_bn": c["fx"],
-                  "qty_pct": c["qty_pct"], "state": _state(c["qty_pct"], stale)}
-        start[w] = c["start"]
+        g = _grid_change(spec, obs, fx, t1, w)
+        pol = _policy(spec, obs, t1, w)
+        qty_pct, p_from, p_to = pol if pol else (None, None, None)
+        chg[w] = {"usd_bn": g and g["usd"], "qty_bn": g and g["qty"], "fx_bn": g and g["fx"],
+                  "qty_pct": qty_pct, "state": _state(qty_pct, False),
+                  "policy_from": p_from, "policy_to": p_to}
+        if g:
+            start[w] = g["start"]
     row["chg"] = chg
-    return row, start
+    return row, {"hist": hist, "start": start}
 
 
 # --- total ----------------------------------------------------------------------
 
-def _total(rows: list[dict], starts: dict[str, dict], grid: list[str]) -> dict:
-    inc = [r for r in rows if not r["stale"] and r["assets_usd_bn"] is not None]
-    out = {"value_bn": sum(r["assets_usd_bn"] for r in inc) if inc else None,
-           "coverage": [r["key"] for r in inc],
-           "excluded_stale": [r["key"] for r in rows if r not in inc],
-           "chg": {}, "history": []}
+def _total(rows: list[dict], accts: dict[str, dict], grid: list[str]) -> dict:
+    inc = [r for r in rows if r["status"] == "ok"]
+    missing = [r["key"] for r in rows if r["status"] != "ok"]
+    out = {"value_bn": None, "as_of": None, "coverage": [r["key"] for r in inc],
+           "excluded_stale": [r["key"] for r in rows if r["status"] == "stale"],
+           "partial": bool(missing), "banks_missing": missing, "chg": {}, "history": []}
+    hist = []
+    if inc:
+        for d in grid[-HISTORY_WEEKS:]:
+            xs = [accts[r["key"]]["hist"].get(d) for r in inc]
+            if all(x is not None for x in xs):
+                hist.append((d, sum(xs)))
+    if hist and hist[-1][0] == grid[-1]:
+        out["value_bn"], out["as_of"] = hist[-1][1], hist[-1][0]
     for w in WINDOWS:
         vals = {f: [r["chg"][w][f] for r in inc] for f in ("usd_bn", "qty_bn", "fx_bn")}
         ok = inc and all(v is not None for xs in vals.values() for v in xs)
@@ -252,15 +266,10 @@ def _total(rows: list[dict], starts: dict[str, dict], grid: list[str]) -> dict:
             out["chg"][w] = {"usd_bn": None, "qty_bn": None, "fx_bn": None, "pct": None}
             continue
         usd = sum(vals["usd_bn"])
-        base = sum(starts[r["key"]].get(w) or 0.0 for r in inc)
+        base = sum(accts[r["key"]]["start"][w] for r in inc)      # = total en t0
         out["chg"][w] = {"usd_bn": usd, "qty_bn": sum(vals["qty_bn"]), "fx_bn": sum(vals["fx_bn"]),
                          "pct": usd / base * 100 if base else None}
-    if inc:
-        by = [{d: usd for d, _, usd in r["history"]} for r in inc]
-        for d in grid[-HISTORY_WEEKS:]:
-            xs = [h.get(d) for h in by]
-            if all(x is not None for x in xs):
-                out["history"].append([d, round(sum(xs), 3)])
+    out["history"] = [[d, round(v, 1)] for d, v in hist[-OUT_WEEKS:]]
     return out
 
 
@@ -289,14 +298,14 @@ def compute_global(data: dict, now: float | None = None) -> dict | None:
         return None
     end = _grid_end(data, ref)
     grid = _wednesdays(end, HISTORY_WEEKS + 52)       # margen para las ventanas a 52 semanas
-    rows, starts = [], {}
+    rows, accts = [], {}
     for spec in BANKS:
         try:
-            row, start = _bank(spec, data, grid, ref)
+            row, acct = _bank(spec, data, grid, ref)
         except Exception:                               # un banco roto no tumba el bloque
             log.exception("liquidez global: falló %s", spec["key"])
-            row, start = _bank(spec, {}, grid, ref)
+            row, acct = _bank(spec, {}, grid, ref)
         rows.append(row)
-        starts[spec["key"]] = start
+        accts[spec["key"]] = acct
     return {"as_of": end.isoformat(), "unit": UNIT, "dead_band_pct": DEAD_BAND_PCT,
-            "windows": list(WINDOWS), "total": _total(rows, starts, grid), "banks": rows}
+            "windows": list(WINDOWS), "total": _total(rows, accts, grid), "banks": rows}

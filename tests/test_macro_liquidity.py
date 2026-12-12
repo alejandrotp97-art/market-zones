@@ -259,3 +259,22 @@ def test_money_funds_block_reports_total_and_changes_but_is_not_an_actor():
     assert m["chg_1m_bn"] == pytest.approx(10.0) and m["chg_3m_bn"] == pytest.approx(30.0)
     assert m["yoy_pct"] == pytest.approx(100 * (8130 / 8010 - 1))
     assert "fondos" not in {a["key"] for a in snap["actors"]}
+
+
+def test_collect_en_modo_web_no_toca_la_red_para_el_pboc(tmp_path, monkeypatch):
+    from macro import sources as S
+    pedidas = []
+
+    def getter(url):
+        pedidas.append(url)
+        raise OSError("sin red")
+
+    monkeypatch.setattr(L, "FRED_IDS", [])
+    for fn in ("china_m2", "stablecoins", "snb_assets"):
+        monkeypatch.setattr(S, fn, lambda cache: (_ for _ in ()).throw(OSError("fuera de alcance")))
+    monkeypatch.setattr(S, "bis_gli", lambda key, cache: (_ for _ in ()).throw(OSError("x")))
+    monkeypatch.setattr(S, "ofr", lambda key, cache: (_ for _ in ()).throw(OSError("x")))
+    data, status = L.collect(S.Cache(str(tmp_path), getter=getter), pboc_offline=True)
+    assert not any("pbc.gov.cn" in u for u in pedidas)
+    assert "PBOC_ASSETS" not in data
+    assert next(s for s in status if s["id"] == "PBOC_ASSETS")["ok"] is False
