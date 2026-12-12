@@ -339,6 +339,35 @@ mismo Blueprint que el ciclo (`macro/web.py`).
   mensual; no se suma, una parte ya está en los sectores) y el crédito en
   dólares a no bancos fuera de EE. UU. (BIS, trimestral), que además es un
   actor más en las barras.
+* **Liquidez global** (bloque `global` de la misma foto, `macro/liquidity_global.py`;
+  añadido, no cambia `actors`, `net` ni el régimen): el total de activos de los
+  bancos centrales en miles de millones de USD y **qué países suman y cuáles
+  restan**. Bancos: Fed (`WALCL`, activos totales; la liquidez neta de EE. UU.
+  nunca se suma), BCE (`ECBASSETSW`, semanal, divisa `DEXUSEU`), BoJ
+  (`JPNASSETS`, mensual, `DEXJPUS` invertido), SNB (portal de datos del SNB,
+  cubo `snbbipo`, partida `T0`, mensual, `DEXSZUS` invertido) y PBoC (tabla
+  oficial «Balance Sheet of Monetary Authority» de pbc.gov.cn, mensual y con
+  unas semanas de retraso, `DEXCHUS` invertido; confianza «baja»). El **BoE
+  queda fuera**: su total de activos semanal (IADB `RPWB75A`) se discontinuó
+  en 2014 y el trimestral (`RPQB75A`) acaba en 2025T2; sin una serie al día no
+  se inventa. Rejilla semanal de miércoles con el último valor conocido
+  arrastrado. Por banco y ventana (13, 26 y 52 semanas; los mensuales, 3, 6 y
+  12 meses reales entre los fines de mes observados), con `A` el activo en
+  moneda local y `S` los USD por unidad local: `usd = A1·S1 − A0·S0`,
+  `qty = (A1 − A0)·S0` (lo que hizo el banco) y `fx = A1·(S1 − S0)` (lo que
+  hizo la divisa); `qty + fx = usd` exacto. `qty_pct` es `qty` sobre el balance
+  propio y decide el estado con una banda muerta de ±0,25 %: «suma», «resta»
+  o «plano». Un banco con el último dato de más de 14 días (semanal) o 75
+  (mensual) está **caducado**: sale en la lista con su nivel arrastrado, pero
+  sin cambios, y no entra en el total (`excluded_stale`). El total es la suma
+  de los bancos no caducados y reconcilia exacto con ellos; su historial sólo
+  cuenta las fechas en las que todos esos bancos tienen dato. Límites: el
+  total mezcla extremos distintos (miércoles frente a fines de mes) y balances
+  que no son comparables al céntimo (un banco con reservas en divisas mueve su
+  activo con la valoración); BoJ, SNB y PBoC van sin desestacionalizar. Lo que
+  no se puede calcular es `null`, y una fuente caída deja a su banco caducado
+  y en `sources.failed` sin tumbar la foto. Unos 110 KB de JSON con diez años
+  de historial semanal.
 * **Foto diaria** en `data/macro/liquidez.json`; el panel la recalcula si
   tiene más de 26 h (6 h si alguna fuente vino de disco). En el panel de
   activos (`/`) aparece una línea «Liquidez del sistema: …  (contexto, no
