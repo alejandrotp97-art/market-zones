@@ -18,9 +18,11 @@ from __future__ import annotations
 import contextlib
 import csv
 import datetime as dt
+import html
 import io
 import json
 import os
+import re
 import tempfile
 import time
 import urllib.request
@@ -61,7 +63,13 @@ def atomic_write_text(path: str, text: str) -> None:
 def http_get(url: str, timeout: float = 30) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode("utf-8")
+        raw = r.read()
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        # Las tablas del Banco Popular de China vienen en GB2312; las etiquetas en
+        # inglés y las cifras son ASCII, así que basta con no romper por el resto.
+        return raw.decode("gb18030", errors="replace")
 
 
 def parse_fred_csv(text: str) -> Series:
@@ -303,3 +311,107 @@ def parse_snb_csv(text: str) -> Series:
 def snb_assets(cache: Cache) -> tuple[Series, Fetched]:
     got = cache.get("snb-assets", SNB_URL, parse_snb_csv)
     return parse_snb_csv(got.text), got
+
+
+# PBoC: «Balance Sheet of Monetary Authority», tabla oficial mensual del Banco
+# Popular de China. No hay API: la web de Estadísticas tiene una página por año
+# («AAAA年统计数据») que enlaza a «Money and Banking Statistics», y de ahí sale el
+# .htm de la tabla del año (una columna por mes, «AAAA.MM»). El .htm cambia de
+# dirección en cada publicación, así que se descubre cada vez por los enlaces.
+# Unidad: cientos de millones de yuanes. Se publica hacia el día 13 del mes siguiente.
+PBOC_ROOT = "https://www.pbc.gov.cn"
+PBOC_STATS_URL = PBOC_ROOT + "/diaochatongjisi/116219/index.html"
+PBOC_YEARS = 11                  # el año en curso y diez atrás: diez años de historia
+PBOC_OLD_TTL = 30 * 24 * 3600    # un año cerrado ya no cambia
+
+
+def _anchors(text: str):
+    for m in re.finditer(r'<a\b[^>]*?href="([^"]+)"[^>]*>(.*?)</a>', text, re.S | re.I):
+        yield m.group(1), re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", " ", m.group(2)))).strip()
+
+
+def parse_pboc_years(text: str) -> dict[int, str]:
+    """Índice de estadísticas → {año: ruta de su página «AAAA年统计数据»}."""
+    out = {int(m.group(1)): href for href, label in _anchors(text)
+           if (m := re.fullmatch(r"(\d{4})年统计数据", label))}
+    if not out:
+        raise SourceError("El PBoC no devolvió el índice de estadísticas por año")
+    return out
+
+
+def parse_pboc_money_link(text: str) -> str:
+    """Página de un año → ruta de «Money and Banking Statistics»."""
+    for href, label in _anchors(text):
+        if "Money and Banking Statistics" in label:
+            return href
+    raise SourceError("El PBoC cambió la página del año: falta «Money and Banking Statistics»")
+
+
+def parse_pboc_balance_link(text: str) -> str:
+    """Money and Banking Statistics → ruta del .htm de «Balance Sheet of Monetary Authority»."""
+    i = text.find("Balance Sheet of Monetary Authority")
+    if i < 0:
+        raise SourceError("El PBoC no lista el balance de la autoridad monetaria")
+    m = re.search(r'href="([^"]+\.htm)"', text[i:i + 1500], re.I)
+    if not m:
+        raise SourceError("El PBoC no enlaza la tabla .htm del balance")
+    return m.group(1)
+
+
+def parse_pboc_balance(text: str) -> Series:
+    """Tabla del año → total del activo [(fin de mes, cientos de millones de yuanes)]."""
+    if "100 Million Yuan" not in text:
+        raise SourceError("El PBoC cambió la unidad del balance")
+    months, out = None, []
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", text, re.S | re.I):
+        cells = [re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", " ", c))).strip()
+                 for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.S | re.I)]
+        if not cells:
+            continue
+        if re.search(r"\bItem\b", cells[0]) and any(re.fullmatch(r"\d{4}\.\d{2}", c) for c in cells):
+            months = cells
+        elif months and re.search(r"\bTotal\s+Assets\b", cells[0], re.I):
+            for label, val in zip(months[1:], cells[1:], strict=False):
+                if not re.fullmatch(r"\d{4}\.\d{2}", label):
+                    continue
+                try:
+                    year, month = (int(x) for x in label.split("."))
+                    out.append((_month_end_iso(year, month), float(val.replace(",", ""))))
+                except ValueError:
+                    continue
+            break
+    if not out:
+        raise SourceError("El PBoC no devolvió el total del activo")
+    out.sort()
+    return out
+
+
+def pboc_assets(cache: Cache) -> tuple[Series, Fetched]:
+    """Total del activo de la autoridad monetaria china, mensual, de ~10 años."""
+    old = Cache(cache.dir, ttl=PBOC_OLD_TTL, getter=cache.getter, now=cache.now)
+    got = [cache.get("pboc-stats-index", PBOC_STATS_URL, parse_pboc_years)]
+    years = parse_pboc_years(got[0].text)
+    latest = max(years)
+    merged: dict[str, float] = {}
+    for year in sorted(years, reverse=True):
+        if year <= latest - PBOC_YEARS:
+            continue
+        c = cache if year >= latest - 1 else old
+        try:
+            page = c.get(f"pboc-year-{year}", PBOC_ROOT + years[year], parse_pboc_money_link)
+            money = c.get(f"pboc-money-{year}", PBOC_ROOT + parse_pboc_money_link(page.text),
+                          parse_pboc_balance_link)
+            table = c.get(f"pboc-balance-{year}", PBOC_ROOT + parse_pboc_balance_link(money.text),
+                          parse_pboc_balance)
+            series = parse_pboc_balance(table.text)
+        except SourceError:
+            if year >= latest - 1:
+                raise                    # sin el año en curso y el anterior no hay ventana de 52 semanas
+            continue                     # un año viejo que falta sólo acorta el historial
+        got += [page, money, table]
+        for d, v in series:
+            merged.setdefault(d, v)
+    if not merged:
+        raise SourceError("El PBoC no devolvió ningún balance")
+    return sorted(merged.items()), Fetched(
+        got[0].text, min(g.fetched_at for g in got), any(g.stale for g in got))

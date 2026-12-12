@@ -61,6 +61,12 @@ BANKS = [
      "confidence": "high",
      "note": "Total del activo del SNB a fin de mes (portal de datos del SNB, cubo snbbipo). "
              "Una parte son reservas en divisas: su valoración también mueve el balance."},
+    {"key": "pboc", "country": "CN", "bank": "PBoC", "currency": "CNY", "freq": "monthly",
+     "src": "PBOC_ASSETS", "scale": 0.1, "fx": "DEXCHUS", "fx_invert": True,
+     "confidence": "low",
+     "note": "Tabla mensual oficial «Balance Sheet of Monetary Authority» del PBoC, con retraso "
+             "(sale hacia el día 13 del mes siguiente); sin desestacionalizar y fiable sólo "
+             "como orden de magnitud."},
 ]
 
 

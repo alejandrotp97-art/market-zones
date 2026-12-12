@@ -328,3 +328,29 @@ def test_snb_without_its_source_does_not_break_the_others():
     b = bank(g, "snb")
     assert b["stale"] is True and b["assets_usd_bn"] is None
     assert "snb" in g["total"]["excluded_stale"] and g["total"]["coverage"] == ["fed", "ecb", "boj"]
+
+
+# --- PBoC ---------------------------------------------------------------------------
+
+def test_pboc_is_low_confidence_monthly_with_yuan_inverted_and_hundred_million_units():
+    pboc = snb_series(2026, 10, [480_000 + 1_000 * i for i in range(130)])   # 100 M CNY
+    d = world(PBOC_ASSETS=pboc, DEXCHUS=daily(dt.date(2015, 1, 1), dt.date(2026, 12, 11), 7.0))
+    b = bank(glob(d), "pboc")
+    assert b["country"] == "CN" and b["currency"] == "CNY" and b["confidence"] == "low"
+    assert b["freq"] == "monthly" and b["as_of"] == "2026-10-31" and b["stale"] is False
+    assert b["assets_local"] == pytest.approx((480_000 + 129_000) * 0.1)      # bn CNY
+    assert b["assets_usd_bn"] == pytest.approx(b["assets_local"] / 7.0)
+    assert "retraso" in b["note"]
+
+
+def test_banks_come_in_the_agreed_order():
+    assert [b["key"] for b in G.BANKS] == ["fed", "ecb", "boj", "snb", "pboc"]
+    assert [b["country"] for b in G.BANKS] == ["US", "EA", "JP", "CH", "CN"]
+
+
+def test_a_stale_pboc_table_leaves_the_total_but_stays_listed():
+    pboc = snb_series(2026, 8, [480_000] * 130)                                # 31 ago: 103 días
+    d = world(PBOC_ASSETS=pboc, DEXCHUS=daily(dt.date(2015, 1, 1), dt.date(2026, 12, 11), 7.0))
+    g = glob(d)
+    assert bank(g, "pboc")["stale"] is True and "pboc" in g["total"]["excluded_stale"]
+    assert bank(g, "pboc")["assets_usd_bn"] == pytest.approx(48_000.0 / 7.0)

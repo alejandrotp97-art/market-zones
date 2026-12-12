@@ -333,6 +333,7 @@ def collect(cache: S.Cache) -> tuple[dict, list[dict]]:
     jobs["BIS_USD"] = lambda: S.bis_gli(S.BIS_USD_OUTSIDE_US, cache)
     jobs["MMF_TOTAL"] = lambda: S.ofr(S.OFR_MMF_TOTAL, cache)
     jobs["SNB_ASSETS"] = lambda: S.snb_assets(cache)
+    jobs["PBOC_ASSETS"] = lambda: S.pboc_assets(cache)
     data, status = {}, []
 
     def one(item):

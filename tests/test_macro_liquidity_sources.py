@@ -112,3 +112,138 @@ def test_snb_goes_through_the_cache_and_asks_only_for_the_total(tmp_path):
     series, got = S.snb_assets(S.Cache(str(tmp_path), getter=getter))
     assert series[-1] == ("2026-10-31", 923212.43364031) and got.stale is False
     assert "snbbipo" in seen[0] and "dimSel=D0(T0)" in seen[0]
+
+
+# --- PBoC: balance de la autoridad monetaria ------------------------------------------
+
+PBOC_INDEX = ('<a href="/diaochatongjisi/116219/116319/2026ntjsj/index.html">2026年统计数据</a>'
+              '<a href="/diaochatongjisi/116219/116319/5570903/index.html">2025年统计数据</a>'
+              '<a href="/diaochatongjisi/116219/116319/3013637/index.html">2016年统计数据</a>'
+              '<a href="/diaochatongjisi/116219/116319/2161324/index.html">2015年统计数据</a>'
+              '<a href="/other.html">更多&gt;&gt;</a>')
+
+
+def pboc_year_page(prefix):
+    return (f'<a href="{prefix}/shrz/index.html">社会融资规模 Aggregate Financing to the Real Economy</a>'
+            f'<a href="{prefix}/hbtjgl/index.html">货币统计概览 Money and Banking Statistics</a>')
+
+
+def pboc_money_page(htm):
+    return ('<div class="titp20">官方储备资产<br>Official reserve assets</div>'
+            '<a href="/x/reserves.htm">htm</a><a href="/x/reserves.xlsx">xls</a>'
+            '<div class="titp20">货币当局资产负债表<br>Balance Sheet of Monetary Authority</div>'
+            f'<td><a href="{htm}" target="_blank">htm</a></td><td><a href="/x/b.xlsx">xls</a></td>')
+
+
+def pboc_table(year, assets, unit="Unit: 100 Million Yuan"):
+    """HTML tipo Excel del PBoC: una columna por mes y el resto de filas alrededor."""
+    head = "".join(f"<td>{year}.{m:02d}</td>" for m in range(1, 13))
+    vals = "".join(f"<td>{v}</td>" for v in assets) + "<td></td>" * (12 - len(assets))
+    return ("<table><tr><td>资产负债表</td></tr><tr><td></td><td></td><td>" + unit + "</td></tr>"
+            f"<tr><td>项 目&nbsp; Item</td>{head}<td></td></tr>"
+            f"<tr><td>国外资产&nbsp; Foreign Assets</td>{'<td>1</td>' * 12}</tr>"
+            f"<tr><td>总资产&nbsp; Total Assets</td>{vals}</tr>"
+            f"<tr><td>总负债&nbsp; Total&nbsp; Liabilities</td>{'<td>9</td>' * 12}</tr></table>")
+
+
+def test_pboc_year_index_maps_each_year_to_its_page():
+    years = S.parse_pboc_years(PBOC_INDEX)
+    assert years[2026].endswith("2026ntjsj/index.html") and set(years) == {2026, 2025, 2016, 2015}
+
+
+def test_pboc_balance_takes_the_total_assets_row_by_month():
+    out = S.parse_pboc_balance(pboc_table(2026, ["493,189.91", "499862.79", "491398.71"]))
+    assert out == [("2026-01-31", 493189.91), ("2026-02-28", 499862.79), ("2026-03-31", 491398.71)]
+
+
+def test_pboc_balance_skips_months_not_yet_published_and_leap_february():
+    out = S.parse_pboc_balance(pboc_table(2024, [1, 2]))
+    assert out == [("2024-01-31", 1.0), ("2024-02-29", 2.0)]
+
+
+@pytest.mark.parametrize("text", ["<html>blocked</html>", pboc_table(2026, [1], unit="Unit: 1 Million Yuan"),
+                                  pboc_table(2026, []),
+                                  "<tr><td>Item</td></tr><tr><td>Unit: 100 Million Yuan</td></tr>"])
+def test_pboc_balance_rejects_a_changed_or_empty_table(text):
+    with pytest.raises(S.SourceError):
+        S.parse_pboc_balance(text)
+
+
+def test_pboc_links_are_found_by_their_english_labels():
+    assert S.parse_pboc_money_link(pboc_year_page("/a")) == "/a/hbtjgl/index.html"
+    assert S.parse_pboc_balance_link(pboc_money_page("/m/2026.htm")) == "/m/2026.htm"
+    with pytest.raises(S.SourceError):
+        S.parse_pboc_money_link("<a href='/x'>nada</a>")
+    with pytest.raises(S.SourceError):
+        S.parse_pboc_balance_link("<a href='/x.htm'>htm</a>")
+
+
+def pboc_site(failing=()):
+    """Un PBoC de mentira: índice, página de año, Money and Banking y tabla de cuatro años."""
+    year_pages = {2026: "2026ntjsj", 2025: "5570903", 2016: "3013637", 2015: "2161324"}
+    pages = {S.PBOC_STATS_URL: PBOC_INDEX}
+    for year, node in year_pages.items():
+        prefix = f"/y{str(year)[2:]}"
+        pages[f"{S.PBOC_ROOT}/diaochatongjisi/116219/116319/{node}/index.html"] = pboc_year_page(prefix)
+        pages[f"{S.PBOC_ROOT}{prefix}/hbtjgl/index.html"] = pboc_money_page(f"{prefix}/t.htm")
+        months = [100, 101, 102] if year == 2026 else [year + 0.1 * m for m in range(1, 13)]
+        pages[f"{S.PBOC_ROOT}{prefix}/t.htm"] = pboc_table(year, months)
+    seen = []
+
+    def getter(url):
+        seen.append(url)
+        if any(f in url for f in failing) or url not in pages:
+            raise OSError("caído")
+        return pages[url]
+
+    return getter, seen
+
+
+def test_pboc_assets_walks_the_year_pages_and_merges_ten_years_of_months(tmp_path):
+    getter, seen = pboc_site()
+    series, got = S.pboc_assets(S.Cache(str(tmp_path), getter=getter))
+    assert series[0][0] == "2016-01-31" and series[-1] == ("2026-03-31", 102.0)
+    assert len(series) == 12 + 12 + 3                            # 2015 queda fuera: son 11 años contando el actual
+    assert got.stale is False
+    assert not any("y15" in u for u in seen)
+
+
+def test_pboc_assets_survive_a_missing_old_year_but_not_a_missing_recent_one(tmp_path):
+    getter, _ = pboc_site(failing=("y16",))
+    series, _ = S.pboc_assets(S.Cache(str(tmp_path / "a"), getter=getter))
+    assert series[0][0] == "2025-01-31"
+    getter, _ = pboc_site(failing=("y25",))
+    with pytest.raises(S.SourceError):
+        S.pboc_assets(S.Cache(str(tmp_path / "b"), getter=getter))
+
+
+def test_pboc_assets_serve_the_disk_copy_when_the_site_falls(tmp_path):
+    getter, _ = pboc_site()
+    t = [0.0]
+    cache = S.Cache(str(tmp_path), ttl=10, getter=getter, now=lambda: t[0])
+    S.pboc_assets(cache)
+    t[0] = 100.0                                                  # caducada la copia de los dos años recientes
+    broken, _ = pboc_site(failing=("pbc.gov.cn",))
+    series, got = S.pboc_assets(S.Cache(str(tmp_path), ttl=10, getter=broken, now=lambda: t[0]))
+    assert got.stale is True and series[-1] == ("2026-03-31", 102.0)
+
+
+def test_http_get_decodes_gb2312_tables_without_breaking(monkeypatch):
+    class Resp:
+        def __init__(self, raw):
+            self.raw = raw
+
+        def read(self):
+            return self.raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    raw = "总资产 Total Assets 493189.91".encode("gb2312")
+    monkeypatch.setattr(S.urllib.request, "urlopen", lambda req, timeout: Resp(raw))
+    assert S.http_get("http://x").endswith("Total Assets 493189.91") and "总资产" in S.http_get("http://x")
+    monkeypatch.setattr(S.urllib.request, "urlopen", lambda req, timeout: Resp("ñ".encode()))
+    assert S.http_get("http://x") == "ñ"
