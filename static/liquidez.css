@@ -1,0 +1,58 @@
+/* Liquidez del sistema. Va en /cartera y en /regime; /regime no carga
+   ciclo.css, así que la hoja define sus colores. Son los mismos valores de fase
+   del ciclo (validados para daltonismo en ciclo.css): Expansión/inyecta = auge,
+   Contracción = recesión, Tensión/drena = crisis, línea = recuperación. */
+:root{--liq-in:#38a87e;--liq-amber:#b8860b;--liq-out:#bb3c68;--liq-line:#4d86e0;}
+@media (prefers-color-scheme:light){:root{
+  --liq-in:#1f9a6c;--liq-amber:#a87c0a;--liq-out:#a32f5a;--liq-line:#3a72cc;}}
+.liq-grid{display:grid;grid-template-columns:1fr 1.4fr;gap:14px;margin-top:10px;}
+.liq-grid>.liq-actors,.liq-grid>.liq-holders{grid-column:1/-1;}
+@media(max-width:1100px){.liq-grid{grid-template-columns:1fr;}}
+
+.liq-regime{display:flex;align-items:center;gap:10px;}
+.liq-sw{width:12px;height:12px;border-radius:3px;display:inline-block;background:var(--faint);}
+.liq-sw.liq-expansion{background:var(--liq-in);}
+.liq-sw.liq-contraction{background:var(--liq-amber);}
+.liq-sw.liq-tension{background:var(--liq-out);}
+.liq-regime-name{font-size:26px;font-weight:700;color:var(--text);}
+.liq-why{color:var(--muted);font-size:12.5px;margin:6px 0 10px;line-height:1.45;}
+.liq-kpis{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
+.liq-kpis b{display:block;font:700 16px var(--mono);color:var(--text);}
+.liq-kpis small,.liq-small,.liq-foot{color:var(--muted);font-size:11.5px;line-height:1.45;}
+.liq-small{margin:8px 0 0;}
+.liq-foot{margin:12px 0 0;}
+
+.liq-chart{min-height:180px;}
+.liq-chart-h{display:flex;justify-content:space-between;align-items:center;gap:8px;
+  font-size:11px;color:var(--faint);margin-bottom:4px;}
+/* Selector de periodo propio: /regime no carga la hoja del .seg de cartera. */
+.liq-seg{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden;}
+.liq-seg button{background:var(--panel2,var(--panel));color:var(--muted);border:none;border-radius:0;
+  border-right:1px solid var(--border);padding:3px 9px;font:11px var(--mono);cursor:pointer;}
+.liq-seg button:last-child{border-right:none;}
+.liq-seg button:hover{color:var(--text);}
+.liq-seg button.on{background:var(--accent);color:#fff;font-weight:600;}
+.liq-svg{display:block;}
+.liq-svg .grid{stroke:var(--border);stroke-width:1;}
+.liq-svg .ylbl,.liq-svg .xlbl{font:10.5px var(--mono);fill:var(--faint);}
+.liq-svg .line{fill:none;stroke:var(--liq-line);stroke-width:2;stroke-linejoin:round;}
+.liq-svg .now{fill:var(--liq-line);stroke:var(--panel);stroke-width:2;}
+
+.liq-actors-h{display:grid;grid-template-columns:1fr auto 1fr;font-size:11px;color:var(--faint);margin-bottom:4px;}
+.liq-actors-h span:last-child{text-align:right;}
+.liq-row{display:grid;grid-template-columns:130px 1fr 120px;gap:4px 10px;align-items:center;padding:3px 0;}
+.liq-name{font-size:12.5px;color:var(--text);}
+.liq-track{position:relative;height:12px;border-left:0;background:linear-gradient(var(--border),var(--border)) center/1px 100% no-repeat;}
+.liq-bar{position:absolute;top:1px;bottom:1px;border-radius:2px;}
+.liq-bar.in{left:50%;background:var(--liq-in);}
+.liq-bar.out{right:50%;background:var(--liq-out);}
+.liq-val{font:600 12px var(--mono);color:var(--text);text-align:right;}
+.liq-sub{grid-column:2/4;font-size:10.5px;color:var(--faint);}
+.liq-tbl{width:100%;border-collapse:collapse;font-size:12px;}
+.liq-tbl th{text-align:right;font-weight:500;color:var(--faint);font-size:11px;padding:4px 6px;border-bottom:1px solid var(--border);}
+.liq-tbl td{text-align:right;padding:5px 6px;border-bottom:1px solid var(--border);color:var(--text);font-family:var(--mono);white-space:nowrap;}
+.liq-tbl th:first-child,.liq-tbl td:first-child{text-align:left;font-family:var(--sans);white-space:normal;}
+.liq-tbl td.b{font-weight:700;}
+.liq-tbl tr.tot td{border-bottom:none;font-weight:700;}
+.liq-share-track{display:inline-block;width:60px;height:8px;background:var(--border);border-radius:2px;vertical-align:middle;overflow:hidden;}
+.liq-share{display:block;height:100%;background:var(--liq-line);}

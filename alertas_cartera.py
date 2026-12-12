@@ -74,10 +74,14 @@ def open_positions(db: str) -> list[str]:
     finally:
         con.close()
     net: dict[str, float] = {}
+    # La regla del signo vive en `cartera.parsing`: con el traspaso (F4) la
+    # entrada suma títulos aunque no sea una compra, y una copia aquí la
+    # restaría — el destino desaparecería de las alertas.
+    from cartera.parsing import signo_titulos
     for tk, side, q in rows:
         if not tk or side == "div":
             continue
-        net[tk] = net.get(tk, 0.0) + (q or 0.0) * (1 if side == "buy" else -1)
+        net[tk] = net.get(tk, 0.0) + (q or 0.0) * signo_titulos(side)
     return sorted(t for t, q in net.items() if q > 1e-9)
 
 

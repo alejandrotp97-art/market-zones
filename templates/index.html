@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Panel de Zonas de Mercado</title>
   <link rel="stylesheet" href="{{ asset('style.css') }}">
+  <link rel="stylesheet" href="{{ asset('info.css') }}">
+  <link rel="stylesheet" href="{{ asset('orden.css') }}">
 </head>
 <body>
   <div class="wrap">
@@ -22,7 +24,9 @@
     <header class="top">
       <div class="titles">
         <h1>Panel de Zonas de Mercado</h1>
-        <div class="sub">Datos hasta <span id="asof">—</span></div>
+        <div class="sub">Datos hasta <span id="asof">—</span>
+          <span id="liq-ctx" hidden> · Liquidez del sistema: <b id="liq-ctx-label">—</b>
+            <small>(contexto, no puntúa)</small></span></div>
       </div>
       <div class="controls">
         <label class="lbl">Activo</label>
@@ -49,7 +53,7 @@
     </header>
 
     <div class="tuner" id="tuner">
-      <span class="tuner-title">Ajustes</span>
+      <span class="tuner-title" data-info="Ajustes">Ajustes</span>
       <label>Peso volatilidad <output id="vw-out">0.10</output>
         <input id="vw" type="range" min="0" max="0.30" step="0.01" value="0.10"></label>
       <label>Umbral clímax alto <output id="hi-out">70</output>
@@ -60,7 +64,7 @@
     </div>
 
     <section class="chart-card">
-      <div class="legend">
+      <div class="legend" data-info="Gráfico principal">
         <span class="leg-score">Score</span>
         <span class="leg-price">Precio (log)</span>
       </div>
@@ -73,7 +77,7 @@
 
     <section class="target-card" id="target" hidden>
       <div class="target-head">
-        <h2>Precio objetivo por zona</h2>
+        <h2 data-info="Precio objetivo por zona">Precio objetivo por zona</h2>
         <span class="target-sub">Nivel condicional — el precio al que el índice <b>leería</b> esa zona. No es un pronóstico.</span>
       </div>
       <div id="target-status" class="target-status">Calculando nivel…</div>
@@ -88,7 +92,7 @@
     </section>
 
     <footer class="verdict-card">
-      <h2>Qué dice el índice</h2>
+      <h2 data-info="Qué dice el índice">Qué dice el índice</h2>
       <div class="verdict-row">
         <span id="zone-dot" class="dot"></span>
         <span id="zone-name" class="zone-name">—</span>
@@ -100,5 +104,8 @@
   </div>
 
   <script src="{{ asset('app.js') }}"></script>
+  <script src="{{ asset('orden.js') }}"></script>
+  <script src="{{ asset('info-textos.js') }}"></script>
+  <script src="{{ asset('info.js') }}"></script>
 </body>
 </html>

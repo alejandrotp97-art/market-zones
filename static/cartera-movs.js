@@ -34,7 +34,11 @@
 
   const KINDCOL = { ETF: "#4a90d9", ETC: "#b0873f", Fondo: "#8a63d2", "Acción": "#3fae6b", "Índice": "#d99a2b", Cripto: "#e0952b", Divisa: "#7c828e", Futuro: "#7c828e" };
   const kbadge = (k) => k ? `<span class="kbadge" style="background:${KINDCOL[k] || "#7c828e"}">${esc(k)}</span>` : "";
-  const SIDE_ES = { buy: "Compra", sell: "Venta", div: "Dividendo" };
+  const SIDE_ES = { buy: "Compra", sell: "Venta", div: "Dividendo", gasto: "Gasto",
+    traspaso_out: "Traspaso (salida)", traspaso_in: "Traspaso (entrada)",
+    recompensa: "Recompensa", donacion: "Donación entregada", donacion_in: "Donación recibida",
+    herencia_in: "Herencia", liberadas: "Acciones liberadas",
+    venta_derechos: "Derechos de suscripción" };
   const assetCell = (ticker, name, kind) => name
     ? `<span class="a-name">${esc(name)}</span> ${kbadge(kind)}<div class="a-sym">${esc(ticker)}</div>`
     : `<span class="a-name a-mono">${esc(ticker)}</span> ${kbadge(kind)}`;
@@ -50,10 +54,10 @@
     $("mov-body").innerHTML = movs.map((m) => `
       <tr>
         <td>${m.date ? esc(m.date) : "—"}</td><td>${assetCell(m.ticker, m.name, m.kind)}</td>
-        <td><span class="side ${esc(m.side)}">${esc(SIDE_ES[m.side] || "Compra")}</span></td>
+        <td><span class="side ${esc(m.side)}">${esc(SIDE_ES[m.side] || m.side)}</span>${m.cuenta ? ` <span class="mut small" title="Cuenta Financia Europa (art. 95 ter)">${esc(m.cuenta)}</span>` : ""}</td>
         <td class="num">${qty(m.quantity)}</td><td class="num">${money(m.price, 4)}</td>
         <td class="num">${money(m.fee)}</td><td class="note">${esc(m.note || "")}</td>
-        <td class="num"><button class="edit" data-id="${esc(m.id)}" title="corregir en la cartera">✎</button></td>
+        <td class="num">${String(m.side).startsWith("traspaso_") ? "" : `<button class="edit" data-id="${esc(m.id)}" title="corregir en la cartera">✎</button>`}</td>
         <td class="num"><button class="del" data-id="${esc(m.id)}" title="eliminar">✕</button></td>
       </tr>`).join("") || `<tr><td colspan="9" class="mut" style="padding:16px">Aún no hay movimientos.
         Se añaden desde <a href="/cartera" class="sublink">Mi Cartera</a>.</td></tr>`;
@@ -70,6 +74,11 @@
   }
 
   async function del(id) {
+    // Un traspaso se borra con sus dos patas (el servidor las enlaza): se dice
+    // antes, para que no sorprenda que desaparezcan dos filas.
+    const m = (P && P.movements || []).find((x) => String(x.id) === String(id));
+    if (m && String(m.side).startsWith("traspaso_")
+        && !confirm("Esto borra el traspaso entero: la salida y la entrada.")) return;
     status("Eliminando…");
     let d = null;
     try { d = await (await send("/api/cartera/" + id, { method: "DELETE" })).json(); }

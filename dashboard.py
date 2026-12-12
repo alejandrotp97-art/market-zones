@@ -48,18 +48,28 @@ from cartera.dividends import monthly_received as _div_received
 from cartera.exposure import by_asset_class as _by_asset_class
 from cartera.exposure import by_economic_currency as _ccy_economic
 from cartera.exposure import by_quote_currency as _ccy_quote
-from cartera.fiscal import TRAMOS_ANO as _TRAMOS_ANO
 from cartera.fiscal import loss_offset_note as _loss_note
 from cartera.fiscal import repurchase_risk as _repurchase_risk
-from cartera.fiscal import simulate_sale as _simulate_sale
 
 # El dominio de la cartera vive en su propio paquete: qué significa un
 # movimiento no depende de que haya un navegador delante. Aquí dentro siguen
 # siendo detalles internos, así que se reexportan con el guion bajo con el que
 # los llama el resto de este fichero.
+from cartera.irpf import cripto as _irpf_cripto
+from cartera.irpf import cuenta_fe as _CUENTA_FE
+from cartera.irpf.ejercicio import CAJONES as _IRPF_CAJONES
+from cartera.irpf.ejercicio import ejercicio as _irpf_ejercicio
+from cartera.irpf.informativas import modelos_720_721 as _irpf_modelos_720_721
+from cartera.irpf.lotes import hechos_fiscales as _hechos_fiscales
+from cartera.irpf.lotes import publicar as _hecho_publico
+from cartera.irpf.simulador import comparar as _irpf_comparar
+from cartera.irpf.simulador import hecho_externo as _irpf_hecho_externo
+from cartera.irpf.traspasos import motivo_no_traspasable as _motivo_no_traspasable
+from cartera.irpf.traspasos import validar as _validar_traspaso
 from cartera.lookthrough import sector_exposure as _sector_exposure
 from cartera.lookthrough import xray as _xray
-from cartera.parsing import CARTERA_EXPORT_COLS, COLSYN
+from cartera.parsing import CARTERA_EXPORT_COLS, CARTERA_EXPORT_HEADERS, COLSYN
+from cartera.parsing import TRASPASO_SIDES as _TRASPASO_SIDES
 from cartera.parsing import csv_num as _csv_num
 from cartera.parsing import csv_text as _csv_text
 from cartera.parsing import csv_text_read as _csv_text_read
@@ -70,9 +80,11 @@ from cartera.parsing import mov_key as _mov_key
 from cartera.parsing import name_from_meta as _name_from_meta
 from cartera.parsing import norm_col as _norm_col
 from cartera.parsing import norm_date as _norm_date
+from cartera.parsing import norm_pais as _norm_pais
 from cartera.parsing import norm_side as _norm_side
 from cartera.parsing import num as _num
 from cartera.parsing import side_es as _side_es
+from cartera.parsing import signo_titulos as _signo_titulos
 from cartera.parsing import sniff_sep as _sniff_sep
 from cartera.parsing import symbol_isin as _symbol_isin
 from cartera.periods import WINDOWS as _PERIOD_WINDOWS
@@ -1043,6 +1055,24 @@ def _cartera_conn():
         c.execute("ALTER TABLE movements ADD COLUMN source_id TEXT")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS movements_source_id "
               "ON movements(source_id)")
+    # Desglose del dividendo (fase F3 de docs/PLAN_FISCALIDAD.md): país de
+    # origen (ISO alfa-2), retención en origen y retención española, en la
+    # divisa del valor. Migración SOLO ADITIVA: lo ya apuntado queda en NULL y
+    # no se reescribe ninguna fila, así que no hace falta copia de seguridad
+    # (la copia protege de una reescritura; añadir una columna NULL no pierde
+    # nada). En lo viejo `fee` sigue siendo la retención total sin desglosar.
+    for col, tipo in (("div_pais", "TEXT"), ("ret_origen", "REAL"), ("ret_es", "REAL")):
+        if col not in have:
+            c.execute(f"ALTER TABLE movements ADD COLUMN {col} {tipo}")
+    # Enlace de las dos patas de un traspaso entre IIC (fase F4). Igual de
+    # aditiva: NULL en todo lo anterior, que no es ningún traspaso.
+    if "traspaso_id" not in have:
+        c.execute("ALTER TABLE movements ADD COLUMN traspaso_id TEXT")
+    # Cuenta Financia Europa (F7, art. 95 ter): 'CAIFE' marca un valor
+    # adquirido, transmitido o cobrado DENTRO de la cuenta. Aditiva: NULL en
+    # todo lo anterior, que es de fuera.
+    if "cuenta" not in have:
+        c.execute("ALTER TABLE movements ADD COLUMN cuenta TEXT")
     # El TER no lo publica el endpoint de cotizaciones que usa este panel, y no
     # se inventa: lo escribe quien tiene el folleto delante. Tabla aparte y no
     # una columna en `movements` porque es una propiedad del INSTRUMENTO, no de
@@ -1085,6 +1115,44 @@ def _cartera_conn():
     # teclearlas cada vez garantiza que un día se teclee otra cifra distinta.
     if "pending_losses" not in goal_cols:
         c.execute("ALTER TABLE portfolio_goal ADD COLUMN pending_losses REAL")
+    # Saldos negativos pendientes de compensar (art. 49.2 LIRPF), uno por AÑO DE
+    # ORIGEN y por CAJÓN, porque cada uno caduca a los cuatro años de su origen
+    # y se compensa con su propia regla. Sustituye al número único de
+    # `portfolio_goal.pending_losses`, que no sabía ni de qué año venía ni
+    # cuándo caducaba. `ano_origen` NULL es «sin año»: lo que había antes de la
+    # tabla, mientras nadie diga de qué ejercicio sale. `importe` es la cuantía
+    # del saldo negativo, en positivo.
+    c.execute("""CREATE TABLE IF NOT EXISTS irpf_saldos_pendientes(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ano_origen INTEGER,
+        cajon TEXT NOT NULL CHECK (cajon IN ('ganancias','rendimientos')),
+        importe REAL NOT NULL CHECK (importe > 0),
+        origen TEXT NOT NULL DEFAULT 'manual', nota TEXT,
+        created TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    # Modelos 720/721 (fase F6). Dónde está custodiado cada valor: el libro no
+    # guarda el bróker, y es lo que decide si un valor está «situado en el
+    # extranjero» (RGAT arts. 42 ter y 42 quater). `clave` es el ticker, o
+    # `custodio:<nombre>` para las monedas virtuales (p. ej. `custodio:OKX`).
+    # Tabla aparte y aditiva: no reescribe nada de lo guardado.
+    c.execute("""CREATE TABLE IF NOT EXISTS irpf_entidades(
+        clave TEXT PRIMARY KEY, entidad TEXT, pais TEXT)""")
+    # El valor que determinó cada declaración presentada, por año, modelo y
+    # bloque: la regla de los 20.000 € de los años siguientes compara con él, y
+    # el libro no puede saber qué se presentó.
+    # Aportaciones y disposiciones de la Cuenta Financia Europa (F7). Son
+    # dinero, no títulos, y la disposición lleva el valor liquidativo del día
+    # (art. 95 ter.3): por eso no son movimientos (ver `cartera.irpf.cuenta_fe`).
+    c.execute("""CREATE TABLE IF NOT EXISTS irpf_cuenta_fe(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, tipo TEXT NOT NULL,
+        importe REAL NOT NULL, valor_liquidativo REAL, nota TEXT,
+        created TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS irpf_720_declarado(
+        ano INTEGER NOT NULL, modelo TEXT NOT NULL, bloque TEXT NOT NULL,
+        valor REAL NOT NULL, PRIMARY KEY (ano, modelo, bloque))""")
+    # Migraciones de DATOS ya hechas. Hace falta una marca aparte porque el
+    # estado de las tablas no basta para saberlo: si alguien borra el saldo
+    # migrado, la tabla vuelve a estar vacía y la migración lo resucitaría.
+    c.execute("""CREATE TABLE IF NOT EXISTS data_migrations(
+        nombre TEXT PRIMARY KEY, ts TEXT DEFAULT CURRENT_TIMESTAMP)""")
     # El libro guarda lo que teclea la persona, y «BITCOIN EUR» se apuntó como
     # ticker porque no había nada que lo tradujese: no es un símbolo de Yahoo,
     # no tiene divisa y la posición se caía de todos los totales. Ahora esa
@@ -1118,7 +1186,106 @@ def _cartera_conn():
                 c.execute("UPDATE instrument_meta SET ticker=? WHERE ticker=?",
                           (nuevo, viejo))
     c.commit()
+    _migrar_minusvalias_pendientes(c)
     return c
+
+
+def _migrar_minusvalias_pendientes(c):
+    """`portfolio_goal.pending_losses` -> un saldo «sin año» del cajón de
+    ganancias, UNA vez, con copia de seguridad antes.
+
+    El número viejo no dice de qué año viene, así que no se reparte entre años:
+    se queda como «sin año» y el ejercicio fiscal lo avisa hasta que alguien le
+    ponga fecha. La columna vieja NO se borra: una copia restaurada o una
+    versión anterior del panel la siguen leyendo.
+
+    Si la copia falla, no se escribe nada: migrar datos guardados sin copia es
+    justo lo que no se hace. Y no se reintenta en cada conexión del mismo
+    proceso —cada petición abre una, y una copia que falló seguirá fallando—:
+    se apunta el libro en `_MIGRACION_SIN_COPIA`, se avisa una vez por stderr y
+    se vuelve a intentar al reiniciar el panel.
+
+    Todo va en UNA transacción `BEGIN IMMEDIATE`, con la marca comprobada
+    DENTRO: dos conexiones a la vez no pueden pasar las dos el «¿ya está
+    migrado?» y escribir el saldo dos veces. Lo normal —ya migrado— es una
+    consulta sin bloqueo que no encuentra nada.
+    """
+    if CARTERA_DB in _MIGRACION_SIN_COPIA:
+        return
+    sql_marca = "SELECT 1 FROM data_migrations WHERE nombre='pending_losses'"
+    if c.execute(sql_marca).fetchone():
+        return
+    try:
+        c.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError:
+        return          # otra conexión está escribiendo: la próxima lo verá
+    try:
+        if c.execute(sql_marca).fetchone():
+            return
+        row = c.execute("SELECT pending_losses FROM portfolio_goal WHERE id=1").fetchone()
+        viejo = float(row[0]) if row and row[0] else 0.0
+        if viejo <= 0:
+            return
+        try:
+            import backup_cartera as _bk
+            rc = _bk.make_backup(CARTERA_DB, _backup_dir(), quiet=True)
+        except Exception as e:
+            print(f"migración pending_losses: copia fallida: {e}", file=sys.stderr)
+            rc = 1
+        if rc == 1:
+            _MIGRACION_SIN_COPIA.add(CARTERA_DB)
+            print(f"migración pending_losses: sin copia de {CARTERA_DB}, no se migra "
+                  "hasta reiniciar el panel", file=sys.stderr)
+            return
+        c.execute("INSERT INTO irpf_saldos_pendientes(ano_origen, cajon, importe, origen, nota) "
+                  "VALUES(NULL, 'ganancias', ?, 'migracion', ?)",
+                  (viejo, "minusvalías pendientes del plan, sin año de origen"))
+        c.execute("INSERT INTO data_migrations(nombre) VALUES('pending_losses')")
+        c.commit()
+    finally:
+        if c.in_transaction:
+            c.rollback()
+
+
+# Libros cuya copia previa a la migración falló en este proceso: no se reintenta
+# en cada conexión (ver `_migrar_minusvalias_pendientes`).
+_MIGRACION_SIN_COPIA: set[str] = set()
+
+
+def _reflejar_minusvalias_del_plan(c, valor):
+    """El campo «minusvalías pendientes» del plan escribe el saldo «sin año».
+
+    Así el formulario de siempre sigue funcionando y no hay dos números que
+    puedan contradecirse: el plan y el ejercicio leen la misma fila.
+    """
+    c.execute("DELETE FROM irpf_saldos_pendientes WHERE origen='migracion'")
+    if valor:
+        c.execute("INSERT INTO irpf_saldos_pendientes(ano_origen, cajon, importe, origen, nota) "
+                  "VALUES(NULL, 'ganancias', ?, 'migracion', ?)",
+                  (float(valor), "minusvalías pendientes del plan, sin año de origen"))
+    c.execute("INSERT OR IGNORE INTO data_migrations(nombre) VALUES('pending_losses')")
+
+
+def _minusvalias_guardadas(year):
+    """Lo que el simulador «si vendo» aplica como minusvalías pendientes.
+
+    Suma los saldos del cajón de ganancias vivos en `year`: los «sin año» y los
+    de los cuatro ejercicios anteriores. Es el importe de origen, sin descontar
+    lo ya gastado: el simulador no recorre la cadena del arrastre (eso lo hace
+    el ejercicio fiscal). Si la migración no pudo hacerse todavía, el número
+    viejo del plan sigue mandando.
+    """
+    with _cartera_conn() as c:
+        if not c.execute("SELECT 1 FROM data_migrations "
+                         "WHERE nombre='pending_losses'").fetchone():
+            row = c.execute("SELECT pending_losses FROM portfolio_goal WHERE id=1").fetchone()
+            if row and row[0]:
+                return float(row[0])
+        (total,) = c.execute(
+            "SELECT COALESCE(SUM(importe), 0) FROM irpf_saldos_pendientes "
+            "WHERE cajon='ganancias' AND (ano_origen IS NULL OR "
+            "(ano_origen < ? AND ano_origen >= ?))", (year, year - 4)).fetchone()
+    return float(total)
 
 
 def _portfolio_goal():
@@ -1850,7 +2017,7 @@ def _parse_upload(filename: str, data: bytes):
     # un extracto del banco —CSV o XLSX, que caen los dos aquí— ese apóstrofo
     # es del banco y quitarlo borra un carácter real. Va ANTES del `.strip()`:
     # al revés, una nota que sea sólo un tabulador vuelve como apóstrofo.
-    _des = _csv_text_read if list(df.columns) == CARTERA_EXPORT_COLS else str
+    _des = (_csv_text_read if list(df.columns) in CARTERA_EXPORT_HEADERS else str)
     rows, errors = [], []
     # Each distinct LOOKUP —an ISIN, a free-text name with a space, or a
     # Morningstar `0P…` identifier— costs one outbound Yahoo search, so a crafted
@@ -1887,11 +2054,38 @@ def _parse_upload(filename: str, data: bytes):
             qty = abs(qty) if qty is not None else None
             date = _norm_date(row[cols["date"]]) if "date" in cols else ""
             note = (_des(str(row[cols["note"]])).strip() if "note" in cols and pd.notna(row[cols["note"]]) else "")
+            if side == "gasto":
+                qty, fee = 0.0, 0.0            # convenio del gasto: importe en «precio»
+            if side == "liberadas":
+                price, fee = 0.0, 0.0          # sin coste propio (art. 37.1 a)
+            if side == "recompensa":
+                motivo = _motivo_no_recompensa(kind)
+                if motivo:
+                    raise ValueError(motivo)
+                kind, fee = "Cripto", 0.0      # el lado dice que es cripto
             if qty is None or price is None:
                 errors.append(f"fila {int(i) + 2}: falta cantidad o precio")
                 continue
+            # Las columnas del desglose solo cuentan en un dividendo; en el
+            # resto de filas se ignoran, así que un CSV de antes entra igual.
+            extra = {k: row[cols[k]] for k in ("div_pais", "ret_origen", "ret_es") if k in cols}
+            if "fee" in cols and _num(row[cols["fee"]]) is not None:
+                extra["fee"] = fee
+            desg, fee = _desglose_dividendo(extra, side, fee)
+            # Un traspaso (F4) solo entra con su enlace y entre fondos: sin el
+            # `traspaso_id` la pata no sabe de dónde hereda el coste.
+            tid = None
+            if side in _TRASPASO_SIDES:
+                tid = (str(row[cols["traspaso_id"]]).strip()
+                       if "traspaso_id" in cols and pd.notna(row[cols["traspaso_id"]]) else "")
+                if not tid:
+                    raise ValueError("traspaso sin «traspaso_id» que enlace sus dos patas")
+                motivo = _motivo_no_traspasable(tk, kind)
+                if motivo:
+                    raise ValueError(motivo)
             rows.append({"date": date, "ticker": tk, "side": side, "quantity": qty,
-                         "price": price, "fee": fee, "note": note, "name": nm, "kind": kind})
+                         "price": price, "fee": fee, "note": note, "name": nm, "kind": kind,
+                         "traspaso_id": tid, **desg})
         except Exception as e:
             errors.append(f"fila {int(i) + 2}: {e}")
     if truncated:
@@ -1934,16 +2128,41 @@ class _Market:
     def last_price(self, ticker):
         return _last_price(ticker)
 
+    def price_series(self, ticker):
+        # Opcional en el contrato: solo lo piden el saldo a 31-12 de la cripto
+        # (`cartera.irpf.cripto`) y los modelos 720/721 (`informativas`), que
+        # necesitan el cierre de fechas pasadas.
+        return _close_series(ticker)
+
+
+def _vista_cartera(movs):
+    """El libro como lo lee la vista de cartera.
+
+    Una recompensa de cripto (staking, airdrop) suma unidades a su valor de
+    mercado del día, que es justo lo que hace una adquisición sin comisión.
+    `compute()` no la conoce y la leería como una transmisión, así que aquí se
+    le presenta como `buy`. El libro guardado no cambia y el FIFO fiscal la
+    sigue leyendo como recompensa.
+
+    Los lados de la fase F6 (donación, herencia, liberadas, derechos) no pasan
+    por aquí: `compute()` los conoce, porque el test de identidad con el FIFO
+    fiscal (L4) los necesita en los dos sitios con la misma regla.
+    """
+    return [dict(m, side="buy", fee=0.0) if m.get("side") == "recompensa" else m
+            for m in movs]
+
 
 def _positions(movs):
     """Posiciones valoradas. La aritmética vive en `cartera.positions`; aquí
     sólo queda el cable que le enchufa este panel como fuente de mercado."""
-    return _compute_positions(movs, _Market())
+    return _compute_positions(_vista_cartera(movs), _Market())
 
 
 def _cartera_payload():
     with _cartera_conn() as c:
-        cur = c.execute("SELECT id,date,ticker,name,kind,side,quantity,price,fee,note FROM movements ORDER BY date DESC, id DESC")
+        cur = c.execute("SELECT id,date,ticker,name,kind,side,quantity,price,fee,note,"
+                        "div_pais,ret_origen,ret_es,traspaso_id,cuenta FROM movements "
+                        "ORDER BY date DESC, id DESC")
         cols = [d[0] for d in cur.description]
         movs = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
     # Normalise on READ as well as on write: rows stored before the classifier
@@ -2060,12 +2279,77 @@ def api_cartera_get():
     return _json_response(_cartera_payload(), max_age=0)
 
 
+def _desglose_dividendo(d, side, fee, cur=None):
+    """`(desglose, fee)` de un movimiento: país y las dos retenciones (F3).
+
+    `d` es lo que llega (cuerpo JSON o fila del CSV) y `cur` lo guardado, en
+    una edición. Fuera de un dividendo el desglose no significa nada y se
+    guarda NULL. En un dividendo `fee` sigue siendo la retención TOTAL, porque
+    de ella sale lo cobrado en la vista de cartera: si llega el desglose y no
+    la total, la total es su suma; si llegan las tres y no cuadran, es un error
+    (guardar las dos versiones dejaría al libro sin saber cuál creer).
+    Lanza ValueError con el texto para la persona.
+    """
+    campos = ("div_pais", "ret_origen", "ret_es")
+    if side != "div":
+        return dict.fromkeys(campos), fee
+    val = {k: (cur or {}).get(k) for k in campos}
+    if "div_pais" in d:
+        val["div_pais"] = _norm_pais(d["div_pais"])
+    for k, nombre in (("ret_origen", "retención en origen"), ("ret_es", "retención española")):
+        if k not in d:
+            continue
+        if d[k] is None or str(d[k]).strip() in ("", "nan"):
+            val[k] = None
+            continue
+        v = _num(d[k])
+        if v is None or v < 0:
+            raise ValueError(f"«{nombre}» no es un importe válido")
+        val[k] = v
+    partes = [val[k] for k in ("ret_origen", "ret_es") if val[k] is not None]
+    fee_dado = "fee" in d and d["fee"] is not None and str(d["fee"]).strip() != ""
+    if partes and not fee_dado and any(k in d for k in ("ret_origen", "ret_es")):
+        fee = sum(partes)
+    elif len(partes) == 2 and abs(float(fee or 0.0) - sum(partes)) > 0.005:
+        raise ValueError("la retención total no cuadra con el desglose (origen + España)")
+    return val, fee
+
+
+def _motivo_no_recompensa(kind):
+    """Por qué un movimiento no puede ser recompensa, o None.
+
+    Staking y airdrop solo existen en criptomonedas (F5). En otro valor, la
+    misma fila sería un dividendo o una ampliación liberada, que tienen sus
+    propias reglas.
+    """
+    if kind not in ("", "Cripto"):
+        return "una recompensa (staking o airdrop) solo se apunta en una criptomoneda"
+    return None
+
+
+def _norm_cuenta(v, side):
+    """`'CAIFE'` o None. Solo una compra, una venta o un dividendo pueden ir
+    dentro de la Cuenta Financia Europa: un traspaso no (art. 95 ter.6), y el
+    resto de lados no tiene regla dentro de ella."""
+    if v in (None, "", False):
+        return None
+    if v is True or str(v).strip().upper() == _CUENTA_FE.CUENTA:
+        if side not in _CUENTA_FE.LADOS_DENTRO:
+            raise ValueError("dentro de la Cuenta Financia Europa solo se apuntan "
+                             "adquisiciones, transmisiones y dividendos")
+        return _CUENTA_FE.CUENTA
+    raise ValueError("«cuenta» no reconocida (solo CAIFE)")
+
+
 @app.route("/api/cartera", methods=["POST"])
 def api_cartera_add():
     d = request.get_json(force=True, silent=True) or {}
     raw = str(d.get("ticker", "")).strip()
     qty, price = _num(d.get("quantity")), _num(d.get("price"))
     side = _norm_side(d.get("side", "buy"), qty)
+    if side in _TRASPASO_SIDES:
+        return jsonify({"error": "un traspaso se apunta entero, con sus dos fondos, en "
+                                 "/api/cartera/traspaso"}), 400
     # Un dividendo llega como IMPORTE. El extracto de un banco da el total
     # cobrado y muchas veces ni menciona cuántos títulos lo generaron, así que
     # exigir la cantidad obligaría a inventársela. Sin ella, una unidad al
@@ -2073,8 +2357,25 @@ def api_cartera_add():
     # único que la aritmética de posiciones lee.
     if side == "div" and qty is None:
         qty = 1.0
+    fee = _num(d.get("fee")) or 0.0
+    # Un gasto de custodia o administración (art. 26.1 a) es un IMPORTE, como
+    # el dividendo, pero se guarda con cantidad 0: así ningún cálculo de
+    # títulos —aquí o en las alertas— puede leerlo como una venta.
+    if side == "gasto":
+        qty, fee = 0.0, 0.0
+        if price is None or price <= 0:
+            return jsonify({"error": "el gasto necesita un importe positivo"}), 400
+    # Acciones totalmente liberadas (F6): no cuestan nada; su coste sale de
+    # repartir el de las antiguas (art. 37.1 a). Un precio tecleado se ignora.
+    if side == "liberadas":
+        price, fee = 0.0, 0.0
     if not raw or qty is None or price is None:
         return jsonify({"error": "instrumento, cantidad y precio son obligatorios"}), 400
+    try:
+        desg, fee = _desglose_dividendo(d, side, fee)
+        cuenta = _norm_cuenta(d.get("cuenta"), side)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     name = str(d.get("name", "")).strip()
     kind = str(d.get("kind", "")).strip()
     tk = raw.upper()
@@ -2083,12 +2384,92 @@ def api_cartera_add():
         if sym:
             tk, kind, name = sym, (kind or kd), (name or rn)
     kind = _instrument_kind(tk, kind)                     # the symbol decides the type
+    if side == "recompensa":
+        motivo = _motivo_no_recompensa(kind)
+        if motivo:
+            return jsonify({"error": motivo}), 400
+        # Un tipo desconocido (un CSV no lo trae) lo dice el propio lado: una
+        # recompensa solo existe en cripto, y sin `Cripto` el FIFO fiscal no
+        # la llevaría a la cola de su moneda.
+        kind, fee = "Cripto", 0.0
     with _cartera_conn() as c:
-        c.execute("INSERT INTO movements(date,ticker,name,kind,side,quantity,price,fee,note) VALUES(?,?,?,?,?,?,?,?,?)",
+        c.execute("INSERT INTO movements(date,ticker,name,kind,side,quantity,price,fee,note,"
+                  "div_pais,ret_origen,ret_es,cuenta) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   (_norm_date(d.get("date")) if d.get("date") else "", tk, name, kind, side, abs(qty), price,
-                   _num(d.get("fee")) or 0.0, str(d.get("note", "")).strip()))
+                   fee, str(d.get("note", "")).strip(),
+                   desg["div_pais"], desg["ret_origen"], desg["ret_es"], cuenta))
     _seed_geo_async(_geo_unknown([tk]))
     return jsonify(_cartera_payload())
+
+
+def _resolver_fondo(c, raw, symbol):
+    """`(ticker, nombre, tipo, isin)` de un fondo tecleado para un traspaso.
+
+    El ISIN se guarda ANTES de traducirlo a símbolo: un `0P…` ya no dice de
+    qué país es el fondo, y es lo que decide el aviso de la CNMV.
+    """
+    tk, name, kind = raw.upper(), "", ""
+    if not symbol:
+        sym, rn, kd = _resolve_symbol(raw)
+        if sym:
+            tk, name, kind = sym, rn, kd
+    if not kind:
+        r = c.execute("SELECT kind, name FROM movements WHERE ticker=? AND kind<>'' "
+                      "ORDER BY id DESC LIMIT 1", (tk,)).fetchone()
+        if r:
+            kind, name = r[0], (name or r[1] or "")
+    return tk, name, _instrument_kind(tk, kind), (raw.upper() if _looks_like_isin(raw) else None)
+
+
+@app.route("/api/cartera/traspaso", methods=["POST"])
+def api_cartera_traspaso():
+    """Apuntar un traspaso entre IIC (LIRPF art. 94; fase F4).
+
+    Se guardan dos movimientos enlazados por un `traspaso_id`: la salida del
+    origen (sus participaciones, que salen del reembolso) y la entrada en el
+    destino (participaciones y valor liquidativo que teclea la persona). El
+    coste del destino NO sale de ese precio: lo hereda de los lotes del origen,
+    en `cartera.positions` y en el FIFO fiscal. El precio de la salida, si no
+    llega, es el valor trasladado entre sus participaciones (misma divisa).
+    """
+    d = request.get_json(force=True, silent=True) or {}
+    o_raw, d_raw = str(d.get("origen", "")).strip(), str(d.get("destino", "")).strip()
+    qty, qty_d = _num(d.get("qty")), _num(d.get("qty_destino"))
+    px_d, px_o = _num(d.get("precio_destino")), _num(d.get("precio_origen"))
+    if not o_raw or not d_raw or qty is None or qty_d is None or px_d is None:
+        return jsonify({"error": "faltan datos: fondo de origen, participaciones, fondo de "
+                                 "destino, sus participaciones y su valor liquidativo"}), 400
+    if qty <= 0 or qty_d <= 0 or px_d <= 0 or (px_o is not None and px_o <= 0):
+        return jsonify({"error": "participaciones y valores liquidativos han de ser positivos"}), 400
+    date = _norm_date(d.get("date")) if d.get("date") else ""
+    with _cartera_conn() as c:
+        tk_o, nm_o, k_o, isin_o = _resolver_fondo(c, o_raw, d.get("symbol"))
+        tk_d, nm_d, k_d, isin_d = _resolver_fondo(c, d_raw, d.get("symbol_destino"))
+        v = _validar_traspaso(tk_o, k_o, tk_d, k_d, isin_o, isin_d)
+        if v["errores"]:
+            return jsonify({"error": "; ".join(v["errores"]), "avisos": v["avisos"]}), 400
+        # Lo que había en el origen ESE día: un traspaso no puede llevarse
+        # participaciones que aún no existían.
+        held = 0.0
+        for side, q, f in c.execute("SELECT side, quantity, date FROM movements WHERE ticker=?",
+                                    (tk_o,)):
+            if not date or (f and f <= date):
+                held += (q or 0.0) * _signo_titulos(side)
+        if qty > held + 1e-9:
+            return jsonify({"error": f"el origen tiene {max(held, 0.0):g} participaciones en "
+                                     f"esa fecha y el traspaso pide {qty:g}"}), 400
+        tid = secrets.token_hex(8)
+        nota = str(d.get("note", "")).strip()
+        c.executemany(
+            "INSERT INTO movements(date,ticker,name,kind,side,quantity,price,fee,note,traspaso_id) "
+            "VALUES(?,?,?,?,?,?,?,0,?,?)",
+            [(date, tk_o, nm_o, k_o, "traspaso_out", qty,
+              px_o if px_o is not None else qty_d * px_d / qty, nota, tid),
+             (date, tk_d, nm_d, k_d, "traspaso_in", qty_d, px_d, nota, tid)])
+    _seed_geo_async(_geo_unknown([tk_d]))
+    p = _cartera_payload()
+    p["avisos"] = v["avisos"]
+    return jsonify(p)
 
 
 @app.route("/api/cartera/upload", methods=["POST"])
@@ -2127,9 +2508,14 @@ def api_cartera_upload():
                 continue
             fresh.append(r)
         if fresh:
-            c.executemany("INSERT INTO movements(date,ticker,name,kind,side,quantity,price,fee,note) VALUES(?,?,?,?,?,?,?,?,?)",
+            c.executemany("INSERT INTO movements(date,ticker,name,kind,side,quantity,price,fee,note,"
+                          "div_pais,ret_origen,ret_es,traspaso_id) "
+                          "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                           [(r["date"], r["ticker"], r.get("name", ""), r.get("kind", ""), r["side"],
-                            r["quantity"], r["price"], r["fee"], r["note"]) for r in fresh])
+                            r["quantity"], r["price"], r["fee"], r["note"],
+                            r.get("div_pais"), r.get("ret_origen"), r.get("ret_es"),
+                            r.get("traspaso_id"))
+                           for r in fresh])
     _seed_geo_async(_geo_unknown(r["ticker"] for r in fresh))
     p = _cartera_payload()
     p["import"] = {"added": len(fresh), "detected": detected,
@@ -2278,12 +2664,13 @@ def api_cartera_export():
     a statement, and a statement runs forward in time.
     """
     with _cartera_conn() as c:
-        rows = c.execute("SELECT date,ticker,name,side,quantity,price,fee,note "
-                         "FROM movements ORDER BY date, id").fetchall()
+        rows = c.execute("SELECT date,ticker,name,side,quantity,price,fee,note,"
+                         "div_pais,ret_origen,ret_es,traspaso_id FROM movements "
+                         "ORDER BY date, id").fetchall()
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(CARTERA_EXPORT_COLS)
-    for date, ticker, name, side, qty, price, fee, note in rows:
+    for date, ticker, name, side, qty, price, fee, note, pais, r_or, r_es, tid in rows:
         # The words, not the codes: "compra"/"venta"/"dividendo" survive a human
         # opening the file in Excel and re-saving it, and `_norm_side` reads them
         # as whole words. A bare "c"/"v"/"d" is one careless edit away from
@@ -2292,7 +2679,8 @@ def api_cartera_export():
         # FÓRMULA para Excel, y el importador le quita el escape al volver.
         w.writerow([date or "", ticker or "", _csv_text(name or ""), _side_es(side),
                     _csv_num(qty), _csv_num(price), _csv_num(fee),
-                    _csv_text(note or "")])
+                    _csv_text(note or ""), pais or "", _csv_num(r_or), _csv_num(r_es),
+                    _csv_text(tid or "")])
     # utf-8-sig: without the BOM Excel reads a UTF-8 CSV as latin-1 and turns
     # every accented name into mojibake. The importer already opens with
     # `encoding="utf-8-sig"`, so the BOM costs the round trip nothing.
@@ -2653,9 +3041,10 @@ def api_cartera_zonas():
         rows = c.execute("SELECT ticker, side, quantity FROM movements").fetchall()
     net: dict[str, float] = {}
     for tk, side, q in rows:
-        if not tk or side == "div":            # un dividendo no da ni quita títulos
+        if not tk or side in ("div", "gasto"):  # ni el dividendo ni el gasto mueven títulos
             continue
-        net[tk] = net.get(tk, 0.0) + (q or 0.0) * (1 if side == "buy" else -1)
+        # La entrada de un traspaso suma títulos aunque no sea una compra.
+        net[tk] = net.get(tk, 0.0) + (q or 0.0) * _signo_titulos(side)
     open_tk = sorted(t for t, q in net.items() if q > 1e-9)
 
     out, pending = {}, []
@@ -2838,7 +3227,14 @@ def api_instruments_resolver():
 @app.route("/api/cartera/<int:mid>", methods=["DELETE"])
 def api_cartera_delete(mid):
     with _cartera_conn() as c:
-        c.execute("DELETE FROM movements WHERE id=?", (mid,))
+        # Una pata de traspaso sola no significa nada: la entrada sin salida no
+        # tiene coste que heredar. Se borran las dos.
+        row = c.execute("SELECT side, traspaso_id FROM movements WHERE id=?", (mid,)).fetchone()
+        if row and row[0] in _TRASPASO_SIDES and row[1]:
+            c.execute("DELETE FROM movements WHERE traspaso_id=? AND side IN (?, ?)",
+                      (row[1], *_TRASPASO_SIDES))
+        else:
+            c.execute("DELETE FROM movements WHERE id=?", (mid,))
     return jsonify(_cartera_payload())
 
 
@@ -2857,12 +3253,20 @@ def api_cartera_edit(mid):
     """
     d = request.get_json(force=True, silent=True) or {}
     with _cartera_conn() as c:
-        row = c.execute("SELECT id,date,ticker,name,kind,side,quantity,price,fee,note "
-                        "FROM movements WHERE id=?", (mid,)).fetchone()
+        row = c.execute("SELECT id,date,ticker,name,kind,side,quantity,price,fee,note,"
+                        "div_pais,ret_origen,ret_es,cuenta FROM movements WHERE id=?",
+                        (mid,)).fetchone()
         if row is None:
             return jsonify({"error": "ese movimiento ya no existe"}), 404
-        cols = ("id", "date", "ticker", "name", "kind", "side", "quantity", "price", "fee", "note")
+        cols = ("id", "date", "ticker", "name", "kind", "side", "quantity", "price", "fee", "note",
+                "div_pais", "ret_origen", "ret_es", "cuenta")
         cur = dict(zip(cols, row, strict=True))
+        # Un traspaso son dos filas enlazadas cuyo coste sale del libro: editar
+        # una sola las descuadraría. Se borra (las dos) y se vuelve a apuntar.
+        if cur["side"] in _TRASPASO_SIDES or (
+                "side" in d and _norm_side(d["side"]) in _TRASPASO_SIDES):
+            return jsonify({"error": "un traspaso no se edita: se borra entero y se "
+                                     "vuelve a apuntar"}), 400
 
         upd = {}
         campo_es = {"quantity": "cantidad", "price": "precio", "fee": "comisión"}
@@ -2901,6 +3305,34 @@ def api_cartera_edit(mid):
             elif name:
                 upd["name"] = name
             upd["kind"] = _instrument_kind(tk, kind or cur["kind"])
+
+        # El desglose del dividendo y el gasto (F3) se resuelven con el lado
+        # FINAL: cambiar un dividendo a venta borra su desglose, y un gasto se
+        # queda siempre con cantidad y comisión 0.
+        lado = upd.get("side", cur["side"])
+        if "cuenta" in d or (cur["cuenta"] and lado != cur["side"]):
+            try:
+                upd["cuenta"] = _norm_cuenta(d.get("cuenta", cur["cuenta"]), lado)
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
+        if lado == "gasto":
+            upd["quantity"], upd["fee"] = 0.0, 0.0
+        if lado == "liberadas":
+            upd["price"], upd["fee"] = 0.0, 0.0
+        if lado == "recompensa":
+            motivo = _motivo_no_recompensa(upd.get("kind", cur["kind"]) or "")
+            if motivo:
+                return jsonify({"error": motivo}), 400
+            upd["kind"], upd["fee"] = "Cripto", 0.0
+        if lado != cur["side"] or any(k in d for k in ("div_pais", "ret_origen", "ret_es")) \
+                or ("fee" in upd and lado == "div"):
+            try:
+                desg, fee = _desglose_dividendo(d, lado, upd.get("fee", cur["fee"]), cur)
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
+            upd.update(desg)
+            if lado == "div":
+                upd["fee"] = fee
 
         if not upd:
             return jsonify(_cartera_payload())
@@ -3038,7 +3470,13 @@ def api_cartera_plan():
         c.execute("INSERT INTO portfolio_goal(id) VALUES(1) "
                   "ON CONFLICT(id) DO NOTHING")
         sets = ", ".join(f"{k}=?" for k in campos)
+        (antes,) = c.execute("SELECT pending_losses FROM portfolio_goal WHERE id=1").fetchone()
         c.execute(f"UPDATE portfolio_goal SET {sets} WHERE id=1", tuple(campos.values()))
+        # El formulario del plan manda TODOS sus campos en cada guardado. Solo un
+        # cambio real del número toca el saldo «sin año»: si no, guardar el
+        # capital objetivo resucitaría un saldo que se borró o se fechó a mano.
+        if "pending_losses" in campos and campos["pending_losses"] != antes:
+            _reflejar_minusvalias_del_plan(c, campos["pending_losses"])
         # Un plan sin ningún campo declarado se borra: así `_portfolio_goal`
         # devuelve None y la pantalla vuelve a ofrecer declararlo, en vez de
         # enseñar una ficha vacía que parece rota.
@@ -3204,37 +3642,22 @@ def api_cartera_estado():
         return jsonify({"error": str(e)}), 502
 
 
-def _realized_this_year(movs, year):
-    """Plusvalía FIFO realizada en el año en curso, en euros.
-
-    Se obtiene corriendo la MISMA contabilidad dos veces —con todo el libro y
-    con el libro hasta el 31 de diciembre anterior— y restando. Reimplementar
-    aquí un FIFO «por año» sería una segunda copia de la regla más delicada del
-    proyecto, y dos copias divergen: bastaría un arreglo en una para que la
-    pantalla de impuestos dejara de cuadrar con la de resultados.
-
-    Importa porque decide el TRAMO: una ganancia nueva no tributa al tipo más
-    bajo si ese año ya se han realizado otras.
-    """
-    corte = f"{year}-01-01"
-    previos = [m for m in movs if (m.get("date") or "") and m["date"] < corte]
-    mkt = _Market()
-    total = sum(p["realized_fifo"] for p in _compute_positions(movs, mkt)
-                if p["realized_fifo"] is not None)
-    antes = sum(p["realized_fifo"] for p in _compute_positions(previos, mkt)
-                if p["realized_fifo"] is not None) if previos else 0.0
-    return round(total - antes, 2)
-
-
 @app.route("/api/cartera/simular-venta")
 def api_cartera_simular_venta():
     """Qué dejaría una venta: lo exacto del libro y lo estimado de la ley.
 
-    Los dos bloques salen SEPARADOS a propósito. El coste FIFO, el ingreso y el
-    resultado se derivan de movimientos ya apuntados y se pueden comprobar. El
-    impuesto es una estimación que depende de una ley que cambia y de cosas que
-    este programa no ve: el resto de tus rentas del ahorro, tus minusvalías de
-    ejercicios anteriores y si tributas en territorio foral.
+    Desde F8 el cálculo es `cartera.irpf.simulador`: la venta hipotética se
+    añade al libro y se pasa por el mismo FIFO fiscal (por ISIN) y el mismo
+    ejercicio que la pantalla «Ejercicio fiscal», con sus cajones, el 25 %, el
+    arrastre de los saldos apuntados y la pérdida diferida. Las claves de antes
+    (`qty`, `result`, `tax`…) se conservan, con el mismo significado, y se
+    derivan de esa diferencia; el detalle va en `simulacion` y `escenarios`.
+
+    `other_gains` son ganancias del año FUERA de este libro (las del libro ya
+    están en el ejercicio). `pending_losses`, si se pasa, sustituye a los
+    saldos apuntados por un único saldo «sin año» de ese importe.
+    `date` y `date2` fijan las dos fechas a comparar; por defecto, hoy y el 1
+    de enero siguiente.
     """
     tk = (request.args.get("ticker") or "").strip().upper()
     if not tk:
@@ -3247,8 +3670,6 @@ def api_cartera_simular_venta():
     if not pos.get("valued"):
         return jsonify({"error": f"esa posición no se puede valorar: {pos.get('why')}"}), 422
 
-    lots = [[l["qty"], l["unit_cost"], l["date"]] for l in (pos.get("lots") or [])]
-
     def num(name, defecto=None):
         v = _num(request.args.get(name))
         return defecto if v is None else v
@@ -3260,49 +3681,342 @@ def api_cartera_simular_venta():
         # Un importe no es una orden: el precio al que se ejecutaría no lo sabe
         # nadie todavía.
         qty = (importe / pos["last"]) if (importe and pos.get("last")) else pos["qty"]
-    # NO se recorta a lo que hay. `simulate_sale` ya calcula sobre los títulos
-    # que existen y devuelve cuántos faltaban; recortar aquí borraría ese dato y
-    # la pantalla contestaría a una pregunta distinta de la que se hizo, sin
-    # decirlo. Pedir 999 cuando hay 9 tiene que verse.
+    # NO se recorta a lo que hay: el simulador calcula sobre los títulos que
+    # existen y devuelve cuántos faltaban. Pedir 999 cuando hay 9 tiene que verse.
     qty = max(0.0, float(qty))
 
-    year = int(str(pd.Timestamp.today().normalize())[:4])
+    hoy = str(pd.Timestamp.today().normalize())[:10]
+    fechas = []
+    for k in ("date", "date2"):
+        raw = (request.args.get(k) or "").strip()
+        if raw:
+            try:
+                fechas.append(datetime.date.fromisoformat(raw[:10]).isoformat())
+            except ValueError:
+                return jsonify({"error": f"«{k}» no es una fecha AAAA-MM-DD"}), 400
+    fechas = fechas or [hoy]
+    year = int(fechas[0][:4])
+
+    movs = p["movements"]
+    extra = list(_CUENTA_FE.calcular(_irpf_cuenta_eventos())["hechos"])
     ya = num("other_gains")
     auto = ya is None
-    if auto:
-        try:
-            ya = max(0.0, _realized_this_year(p["movements"], year))
-        except Exception:
-            ya = 0.0
-    guardadas = (_portfolio_goal() or {}).get("pending_losses") or 0.0
-    pendientes = num("pending_losses", guardadas)
+    if not auto and ya > 0:
+        extra.append(_irpf_hecho_externo(year, ya))
+    guardadas = _minusvalias_guardadas(year)
+    pend = num("pending_losses")
+    if pend is not None:
+        saldos = [{"id": None, "ano_origen": None, "cajon": "ganancias",
+                   "importe": max(0.0, pend), "nota": "simulación"}] if pend > 0 else []
+    else:
+        saldos = _irpf_saldos()
+        if not saldos and guardadas > 0:
+            # Migración aún no hecha: el número del plan sigue mandando.
+            saldos = [{"id": None, "ano_origen": None, "cajon": "ganancias",
+                       "importe": guardadas, "nota": "plan"}]
 
-    sim = _simulate_sale(lots, qty, pos["last"], fee=num("fee", 0.0),
-                         fx=pos.get("fx") or 1.0,
-                         other_gains=ya, pending_losses=pendientes)
+    c = _irpf_comparar(movs, _Market(), fechas=fechas, ticker=tk, qty=qty,
+                       price=pos["last"], fee=num("fee", 0.0), hoy=hoy,
+                       saldos=saldos, extra=extra)
+    s = c["escenarios"][0]
+    ex, est = s["exacto"], s["estimacion"]
+    res = ex["resultado"]
+    tax = est["cuota"]["total"]["diferencia"]
+    usadas = sum(max(0.0, a["diferencia"] or 0.0) for a in s["arrastre"]["aplicado"])
+    quedan = sum(x["despues"] or 0.0 for x in s["arrastre"]["pendientes"])
+    g_antes = s["exacto"]["cajones"]["ganancias"]["antes"]
 
-    # La regla de los dos meses: sólo se puede mirar hacia ATRÁS, a lo que ya
-    # está apuntado. Si va a haber recompra mañana, este programa no lo sabe.
-    compras = [m["date"] for m in p["movements"]
+    # La regla de los dos meses mirando a lo apuntado: el aviso de siempre. El
+    # cálculo completo (lo que de verdad se difiere) va en `simulacion`.
+    compras = [m["date"] for m in movs
                if m["ticker"] == tk and m["side"] == "buy" and m.get("date")]
-    hoy = str(pd.Timestamp.today().normalize())[:10]
-    # Cotizado o no lo decide `instrument_kind`, que es donde vive la regla.
-    # Una copia aquí se desviaba: `0P0001CLDK.F` lleva punto y SIGUE siendo un
-    # fondo no cotizado, y su ventana no es de dos meses sino de un año.
     cotiza = _instrument_kind(tk, pos.get("kind") or "") != "Fondo"
-    recompras = _repurchase_risk(hoy, compras, listed=cotiza) if sim["result"] < 0 else []
+    recompras = (_repurchase_risk(s["fecha"], compras, listed=cotiza)
+                 if res is not None and res < 0 else [])
 
     return _json_response({
-        **sim,
+        # ── claves de antes, derivadas del ejercicio con y sin la venta ──
+        "qty": ex["qty"], "short": ex["faltan"],
+        "proceeds": ex["importe"], "cost_fifo": ex["coste"], "result": res,
+        "lots": [{"qty": l["qty"], "date": l["fecha"], "cost": l["coste"],
+                  "unit_cost": (None if l["coste"] is None or not l["qty"]
+                                else round(l["coste"] / l["qty"], 4)),
+                  "partial": bool(l.get("parcial"))} for l in ex["lotes"]],
+        "losses_used": round(usadas, 2), "losses_left": round(quedan, 2),
+        "taxable_base": est["base_liquidable"]["total"]["diferencia"],
+        "tax": tax,
+        "net": None if (tax is None or ex["importe"] is None) else round(ex["importe"] - tax, 2),
+        "effective_rate": (round(tax / res * 100, 2)
+                           if (tax is not None and res is not None and res > 1e-9) else None),
+        "other_gains": round(max(0.0, g_antes or 0.0), 2),
         "ticker": tk, "name": pos.get("name") or tk, "ccy": pos.get("ccy"),
         "price": pos.get("last"), "fx": pos.get("fx"),
         "held": pos["qty"], "all_lots": pos.get("lots") or [],
-        "other_gains_auto": auto, "year": year, "brackets_year": _TRAMOS_ANO,
+        "other_gains_auto": auto, "year": year, "brackets_year": year,
         "losses_stored": round(float(guardadas), 2),
-        "loss_note": _loss_note(sim["result"]),
+        "loss_note": _loss_note(res),
         "repurchase": recompras, "listed": cotiza,
         "base": BASE_CCY,
+        # ── F8: el detalle ────────────────────────────────────────────────
+        "simulacion": s,
+        "escenarios": c["escenarios"], "diferencias": c["diferencias"],
     }, max_age=0)
+
+
+def _irpf_saldos():
+    with _cartera_conn() as c:
+        cur = c.execute("SELECT id, ano_origen, cajon, importe, origen, nota, created "
+                        "FROM irpf_saldos_pendientes ORDER BY ano_origen IS NULL, ano_origen, id")
+        cols = [x[0] for x in cur.description]
+        return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+
+@app.route("/api/cartera/irpf/ejercicio")
+def api_cartera_irpf_ejercicio():
+    """El ejercicio fiscal de un año: lo exacto del libro y lo estimado, aparte.
+
+    Los hechos salen del FIFO fiscal (`cartera.irpf.lotes`, por ISIN) y la
+    integración de `cartera.irpf.ejercicio`. Los saldos apuntados a mano entran
+    en el arrastre; el resto de rentas del ahorro, no, porque no se ven.
+    """
+    hoy = int(str(pd.Timestamp.today().normalize())[:4])
+    raw = request.args.get("ano") or str(hoy)
+    try:
+        ano = int(raw)
+    except ValueError:
+        return jsonify({"error": "«año» ilegible"}), 400
+    if not (1990 <= ano <= hoy + 1):
+        return jsonify({"error": "«año» fuera de rango"}), 400
+    movs = _cartera_payload()["movements"]
+    hechos = _hechos_fiscales(movs, _Market())
+    # Lo que tributa de cada disposición de la Cuenta Financia Europa entra en
+    # el cajón de ganancias de su año como un hecho más (art. 95 ter.3).
+    eventos = _irpf_cuenta_eventos()
+    hechos += _CUENTA_FE.calcular(eventos)["hechos"]
+    saldos = _irpf_saldos()
+    # `hoy` decide qué ventanas de la pérdida diferida (R7) siguen abiertas.
+    e = _irpf_ejercicio(hechos, ano, saldos,
+                        hoy=str(pd.Timestamp.today().normalize())[:10])
+    # Saldos de cripto a 31-12 por custodio (F5), para los modelos 720/721 de
+    # F6. El custodio sale del `source_id`, que la carga del libro no trae.
+    with _cartera_conn() as c:
+        origen = dict(c.execute("SELECT id, source_id FROM movements"))
+    e["cripto"]["saldos"] = _irpf_cripto.saldos_fin_de_ano(
+        [dict(m, source_id=origen.get(m["id"])) for m in movs], ano, _Market(),
+        hoy=str(pd.Timestamp.today().normalize())[:10])
+    entidades, declarados = _irpf_entidades(), _irpf_declarados()
+    e["informativas"] = _irpf_modelos_720_721(
+        [dict(m, source_id=origen.get(m["id"])) for m in movs], ano, _Market(),
+        entidades={x["clave"]: x for x in entidades}, declarados=declarados,
+        hoy=str(pd.Timestamp.today().normalize())[:10])
+    e["cuenta_fe"] = _CUENTA_FE.del_ano(eventos, movs, ano, _Market(),
+                                        hoy=str(pd.Timestamp.today().normalize())[:10],
+                                        hechos=hechos)
+    if e["cuenta_fe"]["hay"]:
+        e["supuestos"].extend(_CUENTA_FE.SUPUESTOS)
+        e["avisos"].extend(e["cuenta_fe"]["avisos"])
+    del_ano = [_hecho_publico(h) for h in hechos if h.get("ano") == ano]
+    return _json_response({
+        **e,
+        "entidades": entidades, "declarados": declarados,
+        "transmisiones": [h for h in del_ano if h["tipo"] == "transmision"],
+        "rendimientos": [h for h in del_ano if h["tipo"] in ("dividendo", "gasto")],
+        "saldos": saldos,
+        "anos": sorted({h["ano"] for h in hechos if h.get("ano")} | {hoy}),
+        "base": BASE_CCY,
+    }, max_age=0)
+
+
+def _irpf_cuenta_eventos():
+    with _cartera_conn() as c:
+        cur = c.execute("SELECT id, fecha, tipo, importe, valor_liquidativo, nota "
+                        "FROM irpf_cuenta_fe ORDER BY fecha, id")
+        cols = [x[0] for x in cur.description]
+        return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+
+
+@app.route("/api/cartera/irpf/cuenta-fe", methods=["POST"])
+def api_cartera_irpf_cuenta_fe():
+    """Aportación o disposición de la Cuenta Financia Europa (F7, art. 95 ter).
+
+    `{tipo: aportacion|disposicion, fecha, importe, valor_liquidativo, nota}` la
+    apunta; `{id, delete: true}` la quita. Antes de guardar se recorre la cuenta
+    entera con el cambio: si deja una aportación por encima de 150.000 €
+    pendientes o una disposición sin valor liquidativo, se rechaza y no se
+    guarda nada. El borrado también se comprueba, porque quitar una disposición
+    devuelve aportaciones a «pendientes» y puede pasar del límite.
+    """
+    d = request.get_json(force=True, silent=True) or {}
+    eventos = _irpf_cuenta_eventos()
+    if d.get("delete"):
+        sid = d.get("id")
+        if isinstance(sid, bool) or not str(sid or "").isdigit():
+            return jsonify({"error": "«id» ilegible"}), 400
+        if not any(e["id"] == int(sid) for e in eventos):
+            return jsonify({"error": "no hay ningún movimiento de la cuenta con ese «id»"}), 404
+        resto = [e for e in eventos if e["id"] != int(sid)]
+        err = _CUENTA_FE.calcular(resto)["errores"]
+        if err:
+            return jsonify({"error": err[0]["error"]}), 400
+        with _cartera_conn() as c:
+            c.execute("DELETE FROM irpf_cuenta_fe WHERE id=?", (int(sid),))
+        return jsonify({"eventos": _irpf_cuenta_eventos()})
+    tipo = str(d.get("tipo") or "")
+    if tipo not in ("aportacion", "disposicion"):
+        return jsonify({"error": "«tipo» ha de ser aportacion o disposicion"}), 400
+    fecha = _norm_date(d.get("fecha")) if d.get("fecha") else ""
+    importe = _num(d.get("importe"))
+    if not fecha or importe is None or not (0 < importe <= 1e9):
+        return jsonify({"error": "fecha e importe positivo son obligatorios"}), 400
+    vl = _num(d.get("valor_liquidativo")) if tipo == "disposicion" else None
+    nuevo = {"id": 10**12, "tipo": tipo, "fecha": fecha, "importe": importe,
+             "valor_liquidativo": vl}
+    err = _CUENTA_FE.calcular([*eventos, nuevo])["errores"]
+    if err:
+        return jsonify({"error": err[0]["error"]}), 400
+    with _cartera_conn() as c:
+        c.execute("INSERT INTO irpf_cuenta_fe(fecha, tipo, importe, valor_liquidativo, nota) "
+                  "VALUES(?,?,?,?,?)", (fecha, tipo, importe, vl,
+                                        str(d.get("nota") or "").strip()[:200] or None))
+    return jsonify({"eventos": _irpf_cuenta_eventos()})
+
+
+def _irpf_entidades():
+    with _cartera_conn() as c:
+        return [{"clave": k, "entidad": e, "pais": p} for k, e, p in
+                c.execute("SELECT clave, entidad, pais FROM irpf_entidades ORDER BY clave")]
+
+
+def _irpf_declarados():
+    with _cartera_conn() as c:
+        return [{"ano": a, "modelo": m, "bloque": b, "valor": v} for a, m, b, v in
+                c.execute("SELECT ano, modelo, bloque, valor FROM irpf_720_declarado "
+                          "ORDER BY ano, modelo, bloque")]
+
+
+@app.route("/api/cartera/irpf/entidades", methods=["POST"])
+def api_cartera_irpf_entidades():
+    """Dónde está custodiado un valor (o una cripto): entidad y país (F6).
+
+    `{clave, entidad, pais}` lo apunta o lo cambia; `{clave, delete: true}` lo
+    quita. La clave es el ticker, o `custodio:<nombre>` para un custodio de
+    monedas virtuales. El país va en ISO de dos letras: es lo que decide si
+    cuenta para el 720/721 (ES no cuenta).
+    """
+    d = request.get_json(force=True, silent=True) or {}
+    clave = str(d.get("clave") or "").strip()
+    clave = clave if clave.lower().startswith("custodio:") else clave.upper()
+    if not clave or len(clave) > 80:
+        return jsonify({"error": "falta la «clave» (ticker o custodio:NOMBRE)"}), 400
+    with _cartera_conn() as c:
+        if d.get("delete"):
+            if not c.execute("DELETE FROM irpf_entidades WHERE clave=?", (clave,)).rowcount:
+                return jsonify({"error": "no hay ninguna entidad con esa «clave»"}), 404
+            return jsonify({"entidades": _irpf_entidades()})
+        try:
+            pais = _norm_pais(d.get("pais"))
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        if pais is None:
+            return jsonify({"error": "falta el país de la entidad"}), 400
+        entidad = str(d.get("entidad") or "").strip()[:120] or None
+        c.execute("INSERT INTO irpf_entidades(clave, entidad, pais) VALUES(?,?,?) "
+                  "ON CONFLICT(clave) DO UPDATE SET entidad=excluded.entidad, "
+                  "pais=excluded.pais", (clave, entidad, pais))
+    return jsonify({"entidades": _irpf_entidades()})
+
+
+_BLOQUES_720 = {("720", "cuentas"), ("720", "valores"), ("720", "inmuebles"),
+                ("721", "monedas_virtuales")}
+
+
+@app.route("/api/cartera/irpf/declarado", methods=["POST"])
+def api_cartera_irpf_declarado():
+    """El valor que determinó una declaración 720/721 ya presentada (F6).
+
+    `{ano, modelo, bloque, valor}` lo apunta (o lo cambia); con `delete: true`
+    lo quita. Es la referencia de la regla de los 20.000 € del año siguiente.
+    """
+    d = request.get_json(force=True, silent=True) or {}
+    modelo, bloque = str(d.get("modelo") or ""), str(d.get("bloque") or "")
+    if (modelo, bloque) not in _BLOQUES_720:
+        return jsonify({"error": "«modelo» y «bloque» no reconocidos"}), 400
+    hoy = int(str(pd.Timestamp.today().normalize())[:4])
+    try:
+        if isinstance(d.get("ano"), bool):
+            raise ValueError
+        ano = int(str(d.get("ano")))
+    except ValueError:
+        return jsonify({"error": "«año» ilegible"}), 400
+    if not (2012 <= ano <= hoy):
+        return jsonify({"error": "«año» fuera de rango"}), 400
+    with _cartera_conn() as c:
+        if d.get("delete"):
+            if not c.execute("DELETE FROM irpf_720_declarado WHERE ano=? AND modelo=? "
+                             "AND bloque=?", (ano, modelo, bloque)).rowcount:
+                return jsonify({"error": "no hay ninguna declaración apuntada así"}), 404
+            return jsonify({"declarados": _irpf_declarados()})
+        valor = _num(d.get("valor"))
+        if valor is None or not (0 <= valor <= 1e10):
+            return jsonify({"error": "«valor» fuera de rango"}), 400
+        c.execute("INSERT INTO irpf_720_declarado(ano, modelo, bloque, valor) VALUES(?,?,?,?) "
+                  "ON CONFLICT(ano, modelo, bloque) DO UPDATE SET valor=excluded.valor",
+                  (ano, modelo, bloque, valor))
+    return jsonify({"declarados": _irpf_declarados()})
+
+
+@app.route("/api/cartera/irpf/saldos", methods=["POST"])
+def api_cartera_irpf_saldos():
+    """Alta, cambio o baja de un saldo negativo pendiente de ejercicios anteriores.
+
+    `{ano_origen, cajon, importe, nota}` da de alta (o cambia, con `id`);
+    `{id, delete: true}` lo borra. Un año vacío es «sin año»: se acepta, y el
+    ejercicio avisa de que su caducidad no se puede calcular.
+    """
+    d = request.get_json(force=True, silent=True) or {}
+    sid = d.get("id")
+    if sid is not None and (isinstance(sid, bool) or not str(sid).isdigit()):
+        return jsonify({"error": "«id» ilegible"}), 400
+    if d.get("delete"):
+        if sid is None:
+            return jsonify({"error": "falta el «id» del saldo"}), 400
+        with _cartera_conn() as c:
+            if not c.execute("DELETE FROM irpf_saldos_pendientes WHERE id=?",
+                             (int(sid),)).rowcount:
+                return jsonify({"error": "no hay ningún saldo con ese «id»"}), 404
+        return jsonify({"saldos": _irpf_saldos()})
+
+    hoy = int(str(pd.Timestamp.today().normalize())[:4])
+    raw = d.get("ano_origen")
+    if raw in (None, ""):
+        ano = None
+    else:
+        try:
+            if isinstance(raw, bool):
+                raise ValueError
+            ano = int(str(raw))
+        except ValueError:
+            return jsonify({"error": "«año de origen» ilegible"}), 400
+        if not (1990 <= ano <= hoy):
+            return jsonify({"error": "«año de origen» fuera de rango"}), 400
+    cajon = str(d.get("cajon") or "")
+    if cajon not in _IRPF_CAJONES:
+        return jsonify({"error": "«cajón» tiene que ser ganancias o rendimientos"}), 400
+    importe = _num(d.get("importe"))
+    if importe is None or not (0 < importe <= 1e9):
+        return jsonify({"error": "«importe» fuera de rango"}), 400
+    nota = str(d.get("nota") or "").strip()[:200] or None
+    with _cartera_conn() as c:
+        if sid is None:
+            c.execute("INSERT INTO irpf_saldos_pendientes(ano_origen, cajon, importe, nota) "
+                      "VALUES(?,?,?,?)", (ano, cajon, importe, nota))
+        # Un saldo editado aquí pasa a ser «manual»: deja de ser el reflejo del
+        # campo del plan, y guardar el plan ya no lo pisa.
+        elif not c.execute("UPDATE irpf_saldos_pendientes SET ano_origen=?, cajon=?, "
+                           "importe=?, nota=?, origen='manual' WHERE id=?",
+                           (ano, cajon, importe, nota, int(sid))).rowcount:
+            return jsonify({"error": "no hay ningún saldo con ese «id»"}), 404
+    return jsonify({"saldos": _irpf_saldos()})
 
 
 @app.route("/api/cartera/divisa")
@@ -3873,7 +4587,9 @@ def _reconstruct_portfolio(benchmark: str = "SPY"):
     # necesita. Un reparto hace caer el precio sin que se haya perdido nada, y
     # sin contarlo el TWR restaría rentabilidad en cada cobro.
     divs = [m for m in movs if m["side"] == "div"]
-    movs = [m for m in movs if m["side"] != "div"]
+    # El gasto deducible (F3) tampoco es compraventa ni renta: no entra en esta
+    # curva. Su único efecto es fiscal, en el ejercicio.
+    movs = [m for m in movs if m["side"] not in ("div", "gasto")]
     empty = {"dates": [], "portfolio": [], "invested": [], "benchmark": None,
              "benchmark_ticker": benchmark, "base": BASE_CCY, "excluded": [],
              "covered": True, "proxied": []}
@@ -4007,7 +4723,7 @@ def _reconstruct_portfolio(benchmark: str = "SPY"):
         qc = np.zeros(len(idx))
         for k, m in enumerate(movs):
             if m["ticker"] == t:
-                qc[poss[k]] += (m["quantity"] if m["side"] == "buy" else -m["quantity"])
+                qc[poss[k]] += m["quantity"] * _signo_titulos(m["side"])
         qty = np.cumsum(qc)
         val = np.where(np.isfinite(price_eur), qty * price_eur, 0.0)
         pos_t[t]["value"] = val
@@ -4020,7 +4736,9 @@ def _reconstruct_portfolio(benchmark: str = "SPY"):
     for k, m in enumerate(movs):
         q, px, fee = m["quantity"], m["price"], (m["fee"] or 0.0)
         rate = fx_arr(tccy[m["ticker"]])[poss[k]]          # EUR at the movement date
-        cash = ((q * px + fee) if m["side"] == "buy" else -(q * px - fee)) * rate
+        # Las dos patas de un traspaso son flujos internos: la salida resta el
+        # valor del origen y la entrada suma el del destino, y se anulan.
+        cash = ((q * px + fee) if _signo_titulos(m["side"]) > 0 else -(q * px - fee)) * rate
         inv_c[poss[k]] += cash
         pos_t[m["ticker"]]["flows"][poss[k]] += cash
         if bprice_eur is not None and np.isfinite(bprice_eur[poss[k]]) and bprice_eur[poss[k]] > 0:

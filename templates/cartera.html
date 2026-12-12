@@ -5,9 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Mi Cartera</title>
   <link rel="stylesheet" href="{{ asset('regime.css') }}">
+  <link rel="stylesheet" href="{{ asset('info.css') }}">
   <link rel="stylesheet" href="{{ asset('cartera.css') }}">
   <link rel="stylesheet" href="{{ asset('cartera-map.css') }}">
   <link rel="stylesheet" href="{{ asset('ciclo.css') }}">
+  <link rel="stylesheet" href="{{ asset('liquidez.css') }}">
   <link rel="stylesheet" href="{{ asset('orden.css') }}">
 </head>
 <body>
@@ -61,19 +63,19 @@
 
         <!-- de dónde sale el resultado -->
         <section class="hero cart-hero" data-card="cifras">
-          <div><div class="lbl">Invertido (abierto)</div><div id="s-inv" class="big">—</div></div>
-          <div><div class="lbl">P&L no realizado</div><div id="s-unreal" class="big">—</div><div id="s-unrealpct" class="mut small"></div></div>
+          <div><div class="lbl" data-info="Invertido (abierto)">Invertido (abierto)</div><div id="s-inv" class="big">—</div></div>
+          <div><div class="lbl" data-info="P&L no realizado">P&L no realizado</div><div id="s-unreal" class="big">—</div><div id="s-unrealpct" class="mut small"></div></div>
           <!-- El realizado se puede leer con dos criterios de coste y NO dan lo
                mismo en una venta parcial. El selector no es un adorno: el número de
                la izquierda es el de la cartera y el de la derecha el de la
                declaración, y hasta ahora sólo se veía uno sin decir cuál. -->
-          <div><div class="lbl">P&L realizado
+          <div><div class="lbl" data-info="P&L realizado">P&L realizado
               <span class="seg mini" id="real-mode" role="group" aria-label="Criterio de coste">
                 <button type="button" data-mode="avg" class="on" title="Coste medio ponderado — como se lee una cartera">Medio</button>
                 <button type="button" data-mode="fifo" title="Primera entrada, primera salida — el criterio de la ley española para valores homogéneos">FIFO</button>
               </span></div>
             <div id="s-real" class="big">—</div><div id="s-realnote" class="mut small"></div></div>
-          <div><div class="lbl">Dividendos cobrados</div><div id="s-income" class="big">—</div><div id="s-incomenote" class="mut small"></div></div>
+          <div><div class="lbl" data-info="Dividendos cobrados">Dividendos cobrados</div><div id="s-income" class="big">—</div><div id="s-incomenote" class="mut small"></div></div>
         </section>
 
         <!-- Alta manual: en segundo lugar, nada más leer el estado. Es lo ÚNICO
@@ -93,6 +95,14 @@
               <option value="buy">Compra</option>
               <option value="sell">Venta</option>
               <option value="div">Dividendo / cupón</option>
+              <option value="gasto">Gasto de custodia / administración</option>
+              <option value="traspaso">Traspaso entre fondos (art. 94)</option>
+              <option value="recompensa">Recompensa cripto (staking / airdrop)</option>
+              <option value="donacion">Donación entregada (art. 33.5 c)</option>
+              <option value="herencia_in">Herencia recibida (valor del ISD)</option>
+              <option value="donacion_in">Donación recibida (valor del ISD)</option>
+              <option value="liberadas">Acciones liberadas (art. 37.1 a)</option>
+              <option value="venta_derechos">Derechos de suscripción transmitidos</option>
             </select></label>
             <label>Fecha<input type="date" id="f-date"></label>
             <label><span id="f-qty-lbl">Cantidad</span><input type="number" id="f-qty" step="any" placeholder="10" required></label>
@@ -106,7 +116,41 @@
                  cerraba la segunda fila con un hueco delante. A una columna la
                  fila queda completa —cantidad, precio, comisión, nota— y los
                  cortes caen donde los del resto de la página. -->
+            <!-- Desglose del dividendo (F3). Opcional: sin él, la retención de
+                 arriba es la TOTAL y el ejercicio no la reparte por su cuenta. -->
+            <label class="f-div" hidden>País de origen<input type="text" id="f-pais" maxlength="2"
+              placeholder="US" autocomplete="off" title="Código ISO de dos letras del país que pagó el dividendo"></label>
+            <label class="f-div" hidden>Retención en origen<input type="number" id="f-ret-origen" step="any" min="0" placeholder="opcional"></label>
+            <label class="f-div" hidden>Retención española<input type="number" id="f-ret-es" step="any" min="0" placeholder="opcional"></label>
+            <!-- Traspaso entre IIC (F4): el instrumento de arriba es el fondo de
+                 ORIGEN; estas casillas, el de destino. El coste del destino no se
+                 teclea: lo hereda de los lotes del origen. -->
+            <label class="f-tr wide" hidden>Fondo de destino — ISIN o símbolo<input type="text" id="f-dest"
+              placeholder="ES0165142037 · 0P0000…" autocomplete="off"></label>
+            <label class="f-tr" hidden>Participaciones de destino<input type="number" id="f-dest-qty" step="any" min="0"></label>
+            <label class="f-tr" hidden>Valor liquidativo de destino<input type="number" id="f-dest-nav" step="any" min="0"></label>
             <label>Nota<input type="text" id="f-note" placeholder="opcional"></label>
+            <!-- F7: un valor DENTRO de la Cuenta Financia Europa lleva su propia
+                 cola FIFO (art. 95 ter.5) y no integra la base hasta disponer. -->
+            <label class="f-chk" title="Art. 95 ter LIRPF: solo adquisiciones, transmisiones y dividendos">
+              <input type="checkbox" id="f-cuenta"> Dentro de la Cuenta Financia Europa</label>
+            <p class="f-tr mut small wide" hidden>Traspaso entre fondos de inversión (LIRPF art. 94):
+              sin transmisión ni resultado. Los lotes pasan al destino con su fecha y su coste
+              originales. Los ETF quedan fuera de este régimen.</p>
+            <p class="f-gasto mut small wide" hidden>Solo son deducibles los gastos de
+              administración y depósito de valores (art. 26.1 a LIRPF). La comisión de gestión
+              discrecional de carteras no lo es y no se apunta aquí. El importe va en la divisa
+              del valor al que corresponde.</p>
+            <p class="f-luc mut small wide" hidden>Herencia o donación: el precio es el valor
+              por título del Impuesto sobre Sucesiones y Donaciones, que no puede pasar del de
+              mercado (art. 36 LIRPF), y la fecha, la del acto. En una donación entregada, la
+              pérdida de un lote no se computa (art. 33.5 c).</p>
+            <p class="f-lib mut small wide" hidden>Acciones totalmente liberadas: entran sin
+              coste propio; el de las antiguas se reparte entre todas y las nuevas conservan su
+              antigüedad (art. 37.1 a).</p>
+            <p class="f-der mut small wide" hidden>Derechos de suscripción: el importe es
+              ganancia patrimonial entera, sin reducir el coste de las acciones (art. 37.1 a).
+              Cantidad = número de derechos, en el valor del que proceden.</p>
             <button type="submit" class="primary" id="f-submit">Añadir</button>
             <button type="button" class="ghost" id="f-cancel" hidden>Cancelar</button>
           </form>
@@ -150,6 +194,14 @@
           <div class="card-h"><span>Ciclo económico</span>
             <span class="legend" id="ciclo-legend">calculando…</span></div>
           <div id="ciclo"></div>
+        </section>
+
+        <!-- liquidez del sistema: cuánta hay (Fed − Tesoro − repo inverso) y quién
+             la mete o la drena. Contexto: no entra en la puntuación de las zonas. -->
+        <section class="card" id="liquidez-card">
+          <div class="card-h"><span>Liquidez</span>
+            <span class="legend" id="liquidez-legend">calculando…</span></div>
+          <div id="liquidez"></div>
         </section>
 
         <!-- rentabilidad -->
@@ -238,6 +290,55 @@
           <div class="card-h"><span>Si vendo…</span>
             <span class="legend">estimación, no asesoramiento fiscal</span></div>
           <div id="fisc"></div>
+        </section>
+
+        <!-- ejercicio fiscal: los dos cajones de la base del ahorro, la
+             compensación del 25 % y el arrastre a cuatro años. Lo exacto (del
+             libro, por ISIN) y lo estimado (base y cuota) en bloques aparte. -->
+        <section class="card" id="irpf-card">
+          <div class="card-h"><span>Ejercicio fiscal</span>
+            <select id="irpf-ano" class="mini-sel" aria-label="Ejercicio"></select></div>
+          <div id="irpf"></div>
+          <form id="irpf-form" class="fi-bar" style="margin-top:10px">
+            <label>Año de origen <input type="number" id="irpf-f-ano" step="1" placeholder="sin año"></label>
+            <label>Cajón <select id="irpf-f-cajon">
+              <option value="ganancias">ganancias y pérdidas</option>
+              <option value="rendimientos">rendimientos</option></select></label>
+            <label>Importe (€) <input type="number" id="irpf-f-imp" step="any" min="0" required></label>
+            <button type="submit" class="primary-mini">Apuntar saldo</button>
+            <span class="mut small" id="irpf-f-msg"></span>
+          </form>
+          <!-- Modelos 720/721 (F6). El libro no guarda dónde está custodiado
+               cada valor ni qué se declaró: lo apunta la persona. -->
+          <form id="irpf-ent-form" class="fi-bar" style="margin-top:10px">
+            <label>Valor o custodio <input type="text" id="irpf-e-clave" placeholder="ticker · custodio:OKX" required></label>
+            <label>Entidad <input type="text" id="irpf-e-ent" placeholder="bróker o banco"></label>
+            <label>País <input type="text" id="irpf-e-pais" maxlength="2" placeholder="DE" required></label>
+            <button type="submit" class="primary-mini">Apuntar entidad</button>
+          </form>
+          <form id="irpf-dec-form" class="fi-bar" style="margin-top:6px">
+            <label>Año declarado <input type="number" id="irpf-d-ano" step="1" required></label>
+            <label>Bloque <select id="irpf-d-bloque">
+              <option value="720|valores">720 · valores e IIC</option>
+              <option value="720|cuentas">720 · cuentas</option>
+              <option value="720|inmuebles">720 · inmuebles</option>
+              <option value="721|monedas_virtuales">721 · monedas virtuales</option></select></label>
+            <label>Valor declarado (€) <input type="number" id="irpf-d-valor" step="any" min="0" required></label>
+            <button type="submit" class="primary-mini">Apuntar último valor declarado</button>
+            <span class="mut small" id="irpf-i-msg"></span>
+          </form>
+          <!-- Cuenta Financia Europa (F7, art. 95 ter). Aportación y disposición
+               son dinero; la disposición lleva el valor liquidativo que da la
+               entidad, porque de él sale la ganancia (95 ter.3). -->
+          <form id="irpf-fe-form" class="fi-bar" style="margin-top:6px">
+            <label>Cuenta Financia Europa <select id="irpf-fe-tipo">
+              <option value="aportacion">Aportación</option>
+              <option value="disposicion">Disposición</option></select></label>
+            <label>Fecha <input type="date" id="irpf-fe-fecha" required></label>
+            <label>Importe (€) <input type="number" id="irpf-fe-imp" step="any" min="0" required></label>
+            <label>Valor liquidativo (€) <input type="number" id="irpf-fe-vl" step="any" min="0" placeholder="solo disposición"></label>
+            <button type="submit" class="primary-mini">Apuntar en la cuenta</button>
+          </form>
         </section>
 
         <!-- qué cuesta tener esto -->
@@ -452,6 +553,9 @@
   <script src="{{ asset('cartera.js') }}"></script>
   <script src="{{ asset('cartera-map.js') }}"></script>
   <script src="{{ asset('ciclo.js') }}"></script>
+  <script src="{{ asset('liquidez.js') }}"></script>
   <script src="{{ asset('orden.js') }}"></script>
+  <script src="{{ asset('info-textos.js') }}"></script>
+  <script src="{{ asset('info.js') }}"></script>
 </body>
 </html>

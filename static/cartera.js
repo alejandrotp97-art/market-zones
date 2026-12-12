@@ -298,7 +298,7 @@
     if (dataChanged) loadRebal();
     if (dataChanged) { loadZones(); loadPerfYCorr(); loadEstado(); loadAport();
                        loadCcy(); loadClases(); loadPeriodos(); loadSectores(); loadXray();
-                       loadDividendos(); loadFuturos(); }
+                       loadDividendos(); loadFuturos(); loadIrpf(); }
     else paintZones();
     if (reloadHistory) loadHistory();     // skipped on first load: already in flight
   }
@@ -778,7 +778,68 @@
   // adorno: el coste FIFO y el resultado salen del libro y se pueden
   // comprobar; el impuesto depende de una ley que cambia y de cosas que este
   // panel no ve. Presentarlos juntos convertiría una estimación en un dato.
-  const FISC = { ticker: null, qty: "", gains: "", losses: "" };
+  const FISC = { ticker: null, qty: "", gains: "", losses: "", date: "", date2: "" };
+  const TAG_EX = `<span class="fi-tag">exacto</span>`;
+  const TAG_EST = `<span class="fi-tag fi-tag-est">estimación</span>`;
+  const CAJON_SIM = { ganancias: "ganancias y pérdidas", rendimientos: "rendimientos" };
+
+  // Una fila antes → después (diferencia) de cualquier `{antes, despues, diferencia}`.
+  function parRow(label, p, tag) {
+    if (!p) return "";
+    return `<tr><td>${label} ${tag || ""}</td><td class="num">${eur(p.antes)}</td>
+      <td class="num">${eur(p.despues)}</td><td class="num">${signed(p.diferencia, " €")}</td></tr>`;
+  }
+
+  // F8: el efecto de la operación sobre el ejercicio completo. Todo sale de
+  // correr el mismo ejercicio con y sin ella; aquí solo se pinta.
+  function simBlock(s) {
+    const ex = s.exacto, est = s.estimacion, arr = s.arrastre, v = s.ventana_homogeneos;
+    const cajones = Object.entries(ex.cajones).map(([c, p]) => parRow("Cajón " + CAJON_SIM[c], p, TAG_EX)).join("");
+    const comp = parRow("Pérdidas contra rendimientos (25 %)", s.compensacion.ganancias_contra_rendimientos, TAG_EX)
+      + parRow("Rendimientos negativos contra ganancias (25 %)", s.compensacion.rendimientos_contra_ganancias, TAG_EX);
+    const apl = arr.aplicado.map((a) => parRow(`Saldo de ${a.ano_origen ?? "sin año"} (${CAJON_SIM[a.cajon]}) aplicado contra ${CAJON_SIM[a.contra]}`, a, TAG_EX)).join("");
+    const pen = arr.pendientes.map((a) => parRow(`Saldo pendiente de ${a.ano_origen ?? "sin año"} (${CAJON_SIM[a.cajon]})${a.caduca ? ", caduca al cierre de " + a.caduca : ""}`, a, TAG_EX)).join("");
+    const gen = arr.generado.map((a) => parRow(`Saldo negativo nuevo (${CAJON_SIM[a.cajon]})`, a, TAG_EX)).join("");
+    const cuota = ["estatal", "autonomica", "total"].map((k) =>
+      parRow("Cuota " + (k === "autonomica" ? "autonómica" : k), est.cuota[k], TAG_EST)).join("");
+    const ret = s.retencion;
+    return `
+      <div class="ex-h" style="margin-top:14px">Efecto en el ejercicio ${s.ano}</div>
+      <table class="tbl fi-lots"><thead><tr><th></th><th class="num">Sin la operación</th>
+        <th class="num">Con ella</th><th class="num">Diferencia</th></tr></thead><tbody>
+        ${cajones}${comp}${apl}${pen}${gen}
+        ${parRow("Base liquidable del ahorro", est.base_liquidable.total, TAG_EST)}
+        ${cuota}
+        ${parRow("Deducción por doble imposición", est.deduccion_doble_imposicion, TAG_EST)}
+        ${parRow("Cuota tras la deducción", est.cuota_tras_deduccion, TAG_EST)}
+      </tbody></table>
+      ${est.why ? `<p class="mut small">Cuota sin calcular: ${esc(est.why)}</p>` : ""}
+      ${ex.why ? `<p class="mut small">Resultado sin calcular: ${esc(ex.why)}</p>` : ""}
+      ${v.textos.map((t) => `<p class="mut small">${TAG_EX} ${esc(t)}</p>`).join("")}
+      <p class="mut small">${TAG_EST} Retención: ${ret.importe != null ? eur(ret.importe) : "—"}${
+        ret.texto ? " · " + esc(ret.texto) : ""}${ret.why ? " · " + esc(ret.why) : ""}</p>
+      ${(s.avisos || []).map((a) => `<p class="mut small">⚠ ${esc(a)}</p>`).join("")}`;
+  }
+
+  // Los escenarios lado a lado. Describe en qué difieren; no elige ninguno.
+  function escBlock(d) {
+    const e = d.escenarios || [];
+    if (e.length < 2) return "";
+    const fila = (label, f) => `<tr><td>${label}</td>${e.map((x) => `<td class="num">${f(x)}</td>`).join("")}</tr>`;
+    const sum = (xs) => xs.reduce((a, x) => a + (x.diferencia || 0), 0);
+    return `
+      <div class="ex-h" style="margin-top:14px">La misma operación en dos fechas</div>
+      <table class="tbl fi-lots"><thead><tr><th></th>${e.map((x) =>
+        `<th class="num">${esc(x.fecha)} · ejercicio ${x.ano}</th>`).join("")}</tr></thead><tbody>
+        ${fila(`Resultado computable ${TAG_EX}`, (x) => signed(x.ventana_homogeneos.computable, " €"))}
+        ${fila(`Cajón de ganancias ${TAG_EX}`, (x) => signed(x.exacto.cajones.ganancias.diferencia, " €"))}
+        ${fila(`Saldos pendientes aplicados ${TAG_EX}`, (x) => eur(sum(x.arrastre.aplicado)))}
+        ${fila(`Base liquidable ${TAG_EST}`, (x) => signed(x.estimacion.base_liquidable.total.diferencia, " €"))}
+        ${fila(`Cuota ${TAG_EST}`, (x) => signed(x.estimacion.cuota.total.diferencia, " €"))}
+        ${fila(`Retención ${TAG_EST}`, (x) => eur(x.retencion.importe))}
+      </tbody></table>
+      ${(d.diferencias || []).map((t) => `<p class="mut small">${esc(t)}</p>`).join("")}`;
+  }
 
   function renderFiscForm(p) {
     const abiertas = (p.positions || []).filter((r) => r.qty > 1e-9 && r.valued);
@@ -796,11 +857,16 @@
         <label>Instrumento <select id="fi-tk">${sel}</select></label>
         <label>Vendo <input type="number" id="fi-qty" step="any" min="0"
           value="${FISC.qty}" placeholder="todo"> títulos</label>
+        <label>Fecha <input type="date" id="fi-d1" value="${FISC.date}"></label>
+        <label>Comparar con <input type="date" id="fi-d2" value="${FISC.date2}"></label>
         <button type="button" id="fi-go" class="primary-mini">Calcular</button>
       </div>
       <div id="fi-out" class="mut">Elige cuántos títulos y pulsa calcular.</div>`;
     $("fi-tk").addEventListener("change", () => { FISC.ticker = $("fi-tk").value; runFisc(); });
-    $("fi-go").addEventListener("click", () => { FISC.qty = $("fi-qty").value; runFisc(); });
+    $("fi-go").addEventListener("click", () => {
+      FISC.qty = $("fi-qty").value; FISC.date = $("fi-d1").value; FISC.date2 = $("fi-d2").value;
+      runFisc();
+    });
   }
 
   async function runFisc() {
@@ -811,12 +877,14 @@
     if (FISC.qty !== "") qs.set("qty", FISC.qty);
     if (FISC.gains !== "") qs.set("other_gains", FISC.gains);
     if (FISC.losses !== "") qs.set("pending_losses", FISC.losses);
+    if (FISC.date) qs.set("date", FISC.date);
+    if (FISC.date2) qs.set("date2", FISC.date2);
     let d;
     try { d = await (await fetch("/api/cartera/simular-venta?" + qs)).json(); }
     catch (e) { out.innerHTML = `<span class="mut">No pude calcularlo.</span>`; return; }
     if (d.error) { out.innerHTML = `<span class="mut">${esc(d.error)}</span>`; return; }
 
-    const gana = d.result >= 0;
+    const gana = d.result == null || d.result >= 0;
     const lotes = d.lots.map((l) => `<tr>
       <td>${esc(l.date || "—")}${l.partial ? ' <span class="mut small">(parte)</span>' : ""}</td>
       <td class="num">${qty(l.qty)}</td>
@@ -849,29 +917,24 @@
             <div class="vs-row"><span>Te quedarían</span><b>${eur(d.net)}</b></div>`
           : `<p class="mut">Una minusvalía no paga impuesto. ${esc(d.loss_note || "")}</p>`}
           <div class="fi-inputs">
-            <label>Otras ganancias del año (€)
+            <label>Ganancias del año fuera de este libro (€)
               <input type="number" id="fi-g" step="any" min="0" value="${FISC.gains}"
-                placeholder="${d.other_gains}"></label>
-            <label>Minusvalías pendientes (€)
-              <input type="number" id="fi-l" step="any" min="0" value="${FISC.losses}"
                 placeholder="0"></label>
+            <label>Minusvalías pendientes, sustituye a los saldos apuntados (€)
+              <input type="number" id="fi-l" step="any" min="0" value="${FISC.losses}"
+                placeholder="saldos apuntados"></label>
           </div>
         </div>
       </div>
-      ${d.repurchase.length ? `<p class="perf-note" style="border-color:#cf8b3a;background:color-mix(in srgb,#cf8b3a 8%,transparent)">
-        ⚠ Has comprado ${esc(d.ticker)} hace ${d.repurchase[0].days} días
-        (${esc(d.repurchase[0].date)}). Con una recompra dentro ${d.listed
-          ? "de los dos meses anteriores o posteriores"
-          : "del año anterior o posterior (no cotiza)"}, la minusvalía
-        <b>no se puede computar todavía</b>.
-        Y hacia delante este panel no sabe si vas a recomprar.</p>` : ""}
+      ${d.simulacion ? simBlock(d.simulacion) : ""}
+      ${escBlock(d)}
       ${d.short ? `<p class="mut small">⚠ Sólo tienes ${qty(d.held)}: se ha simulado sobre eso.</p>` : ""}
-      <p class="mut small"><b>Esto no es asesoramiento fiscal.</b> El impuesto sale de
-        los tramos estatales del ahorro de ${d.brackets_year} aplicados a lo que este
-        panel ve. No conoce el resto de tus rentas del ahorro fuera de esta cartera,
-        ni tus minusvalías de ejercicios anteriores —los dos campos de arriba están
-        para que se las digas—, ni si tributas en País Vasco o Navarra, que tienen su
-        propio régimen.</p>`;
+      <p class="mut small"><b>Esto no es asesoramiento fiscal.</b> El impuesto es la
+        diferencia de la cuota del ahorro de ${d.brackets_year} (escala estatal y
+        autonómica) entre el ejercicio sin la venta y con ella, con los mismos cajones,
+        compensación y saldos que «Ejercicio fiscal». No conoce el resto de tus rentas
+        del ahorro fuera de esta cartera —el campo de arriba está para que se las
+        digas—, ni si tributas en País Vasco o Navarra, que tienen su propio régimen.</p>`;
 
     ["fi-g", "fi-l"].forEach((id) => {
       const el = $(id);
@@ -880,6 +943,341 @@
         FISC.gains = $("fi-g").value; FISC.losses = $("fi-l").value; runFisc();
       });
     });
+  }
+
+  // ══ ejercicio fiscal ══════════════════════════════════════════════════
+  // Mismo corte que «si vendo…»: a la izquierda lo que sale del libro (los dos
+  // cajones, por ISIN); a la derecha la integración y la cuota, que es una
+  // estimación porque depende de rentas que este panel no ve. Un importe que
+  // no se pudo valorar sale «—», nunca 0: el ejercicio lo dice con un aviso.
+  let IRPF_ANO = null;
+  const CAJON_ES = { ganancias: "ganancias y pérdidas", rendimientos: "rendimientos" };
+
+  // Dividendos y doble imposición (F3). La retención española y la de origen
+  // van en filas distintas porque la declaración las trata por caminos
+  // distintos: la primera es pago a cuenta; la segunda, deducción del art. 80.
+  // Un importe que no se sabe sale «—» con su motivo, nunca un cero.
+  function divBlock(d) {
+    const dv = d.dividendos, est = d.estimacion, ex = d.exacto.rendimientos;
+    if (!dv) return "";
+    const ddi = dv.doble_imposicion, ret = dv.retenciones_es;
+    const fila = (k, v) => `<div class="vs-row"><span>${k}</span><b>${v}</b></div>`;
+    const conv = (p) => !p.convenio ? '<span class="mut small">sin tipo de convenio</span>'
+      : `${(p.convenio.tipo * 100).toFixed(0)} % <span class="mut small">${esc(p.convenio.fuente)}${
+          p.convenio.verificado ? "" : " · <b>pendiente de verificar</b>"}</span>`;
+    const paises = ddi.paises.map((p) => `<tr>
+      <td>${esc(p.pais || "sin país")}</td><td class="num">${eur(p.bruto)}</td>
+      <td class="num">${eur(p.pagado)}</td><td>${conv(p)}</td>
+      <td class="num">${p.limite_tipo_medio == null ? "—" : eur(p.limite_tipo_medio)}</td>
+      <td class="num"><b>${p.deduccion == null ? "—" : eur(p.deduccion)}</b></td>
+      <td class="num">${p.recuperable_en_origen ? `${eur(p.recuperable_en_origen)} <span class="mut small">recuperable en origen, no deducible aquí</span>` : "—"}</td></tr>`).join("");
+    const gastos = dv.gastos_deducibles.map((g) =>
+      `<p class="mut small">${esc(g.fecha || "—")} · ${esc(g.ticker)}: ${g.importe == null ? "—" : eur(g.importe)}${g.nota ? " · " + esc(g.nota) : ""}</p>`).join("");
+    return `
+      <div class="ex-h" style="margin-top:14px">Dividendos y doble imposición</div>
+      <div class="fi-two">
+        <div class="fi-block">
+          <div class="ex-h">Del libro · exacto</div>
+          ${fila("Dividendos, bruto", eur(ex.positivos))}
+          ${fila("Gastos de administración y depósito", "−" + eur(ex.gastos_deducibles))}
+          <div class="vs-row vs-tot"><span>Rendimiento neto</span><b>${signed(ex.saldo, " €")}</b></div>
+          ${fila("Retenciones españolas (pago a cuenta)", ret.importe == null
+            ? `— <span class="mut small">${ret.sin_desglose} sin desglosar</span>` : eur(ret.importe))}
+          ${gastos}
+        </div>
+        <div class="fi-block fi-est">
+          <div class="ex-h">Cuota · ${esc(est.etiqueta)}</div>
+          ${fila("Tipo medio efectivo del ahorro", ddi.tipo_medio == null ? "—" : ddi.tipo_medio.toFixed(2) + " %")}
+          ${fila("Deducción por doble imposición", ddi.deduccion == null ? "—" : "−" + eur(ddi.deduccion))}
+          ${ddi.limitada_a_cuota ? '<p class="mut small">Limitada a la cuota: nunca la deja en negativo.</p>' : ""}
+          ${fila("Cuota tras la deducción", est.cuota_tras_deduccion == null ? "—" : eur(est.cuota_tras_deduccion))}
+          ${fila("Retenciones a cuenta", est.retenciones_a_cuenta == null ? "—" : "−" + eur(est.retenciones_a_cuenta))}
+          <div class="vs-row vs-tot"><span>Resultado de la parte del ahorro</span>
+            <b>${est.resultado_ahorro == null ? "—" : signed(est.resultado_ahorro, " €")}</b></div>
+          <p class="mut small">${esc(est.resultado_etiqueta)}${est.resultado_why ? ` · sin calcular: ${esc(est.resultado_why)}` : ""}.
+            Positivo: a ingresar; negativo: a devolver.</p>
+        </div>
+      </div>
+      ${paises ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>País</th>
+        <th class="num">Bruto</th><th class="num">Pagado fuera</th><th>Convenio</th>
+        <th class="num">Límite tipo medio</th><th class="num">Deducción</th><th class="num">Exceso</th></tr></thead>
+        <tbody>${paises}</tbody></table></div>`
+        : `<p class="mut small">Ningún dividendo extranjero desglosado en ${d.ano}.</p>`}`;
+  }
+
+  async function loadIrpf() {
+    const host = $("irpf");
+    if (!host) return;
+    const qs = IRPF_ANO ? `?ano=${IRPF_ANO}` : "";
+    let d;
+    try { d = await (await fetch("/api/cartera/irpf/ejercicio" + qs)).json(); }
+    catch (e) { host.innerHTML = `<span class="mut">No pude calcular el ejercicio.</span>`; return; }
+    if (d.error) { host.innerHTML = `<span class="mut">${esc(d.error)}</span>`; return; }
+    IRPF_ANO = d.ano;
+    $("irpf-ano").innerHTML = d.anos.slice().reverse().map((a) =>
+      `<option value="${a}"${a === d.ano ? " selected" : ""}>${a}</option>`).join("");
+    $("irpf-ano").onchange = () => { IRPF_ANO = Number($("irpf-ano").value); loadIrpf(); };
+
+    const ex = d.exacto, est = d.estimacion, arr = d.arrastre, comp = d.compensacion;
+    const fila = (k, v) => `<div class="vs-row"><span>${k}</span><b>${v}</b></div>`;
+    const cuota = est.cuota;
+    const pend = arr.pendientes.map((p) => `<tr>
+      <td>${p.ano_origen == null ? '<b>sin año</b>' : p.ano_origen}</td>
+      <td>${esc(CAJON_ES[p.cajon] || p.cajon)}${p.declarado ? ' <span class="mut small">apuntado</span>' : ""}</td>
+      <td class="num">${eur(p.importe_origen)}</td>
+      <td class="num">${eur(p.restante)}</td>
+      <td>${p.caduca == null ? "—" : p.caduca === d.ano ? `<b style="color:${NEG}">${p.caduca}</b>` : p.caduca}</td>
+      <td>${p.id != null ? `<button type="button" class="ghost" data-irpf-del="${p.id}" title="Quitar este saldo">×</button>` : ""}</td></tr>`).join("");
+    // R7: lo diferido por valores homogéneos adquiridos en la ventana. No es
+    // una pérdida perdida: viaja con el lote y vuelve cuando el FIFO lo gasta.
+    const dif = d.diferidas || { en_suspenso: [], integradas: [], provisionales: [] };
+    const suspenso = dif.en_suspenso.map((x) => `<tr>
+      <td>${esc(x.clave)}${x.ticker !== x.clave ? ` <span class="mut small">${esc(x.ticker)}</span>` : ""}</td>
+      <td class="num">${eur(x.importe)}</td>
+      <td>${esc(x.lote.fecha || "—")} <span class="mut small">${esc(x.lote.ticker)}</span></td>
+      <td>${esc(x.estado)}</td></tr>`).join("");
+    const notasR7 = [
+      ...dif.integradas.map((x) => `${esc(x.clave)}: ${eur(x.importe)} diferidos en ${esc(x.fecha_origen || "—")} vuelven al transmitir el lote del ${esc(x.lote.fecha || "—")}.`),
+      ...dif.provisionales.map((x) => `${esc(x.clave)} (${esc(x.fecha)}): ${eur(x.importe)}, ${esc(x.texto)}.`),
+    ].map((t) => `<p class="mut small">${t}</p>`).join("");
+    // F4: los traspasos del año no son renta; se listan con lo que conservan
+    // (coste y antigüedad). La retención de cada transmisión es una estimación.
+    const traspasos = (d.traspasos || []).map((t) => `<tr>
+      <td>${esc(t.fecha || "—")}</td><td>${esc(t.origen)} → ${esc(t.destino || "sin destino enlazado")}</td>
+      <td class="num">${t.coste_trasladado == null ? "—" : eur(t.coste_trasladado)}</td>
+      <td>${esc(t.antiguedad || "—")}</td>
+      <td class="mut small">${esc(t.why || t.retencion)}</td></tr>`).join("");
+    const retenc = (d.transmisiones || []).filter((h) => h.retencion_estimada).map((h) =>
+      `<p class="mut small">${esc(h.fecha || "—")} · ${esc(h.ticker)}: ${
+        h.retencion_estimada.importe == null ? "—" : eur(h.retencion_estimada.importe)} · ${
+        esc(h.retencion_estimada.texto)} (${esc(h.retencion_estimada.etiqueta)})</p>`).join("");
+    // F5: las permutas de cripto del año, las recompensas (sin cajón hasta que
+    // se confirme su clasificación) y los saldos a 31-12 por custodio.
+    const cr = d.cripto || { permutas: [], recompensas: { lineas: [] }, saldos: [] };
+    const permutas = cr.permutas.map((p) => `<tr>
+      <td>${esc(p.fecha || "—")}</td>
+      <td>${qty(p.qty_entregada)} ${esc(p.entregado)} → ${qty(p.qty_recibida)} ${esc(p.recibido)}</td>
+      <td class="num">${p.valor == null ? "—" : eur(p.valor)}</td>
+      <td class="num">${p.resultado == null ? `<span class="mut small">${esc(p.why || "—")}</span>` : signed(p.resultado, " €")}</td></tr>`).join("");
+    const rc = cr.recompensas;
+    const recomp = rc.lineas.map((r) => `<tr>
+      <td>${esc(r.fecha || "—")}</td><td>${qty(r.qty)} ${esc(r.clave)}</td>
+      <td class="num">${r.importe == null ? `<span class="mut small">${esc(r.why || "—")}</span>` : eur(r.importe)}</td></tr>`).join("");
+    const saldosCr = (cr.saldos || []).map((x) => `<tr>
+      <td>${esc(x.moneda)}</td><td>${esc(x.custodio)}</td><td class="num">${qty(x.qty)}</td>
+      <td class="num">${x.valor_31_12 == null ? `<span class="mut small">${esc(x.why || "—")}</span>` : eur(x.valor_31_12)}</td>
+      <td class="num">${x.media_t4 == null ? "—" : eur(x.media_t4)}</td></tr>`).join("");
+    const lecturas = rc.lineas.length ? `<p class="mut small">${esc(rc.clasificacion)}. Base del ahorro
+      si es art. 25.2: ${rc.si_art_25_2.base_ahorro == null ? "—" : eur(rc.si_art_25_2.base_ahorro)} ·
+      si es art. 25.4: ${eur(rc.si_art_25_4.base_ahorro)} y ${rc.si_art_25_4.base_general == null ? "—"
+        : eur(rc.si_art_25_4.base_general)} en la base general.</p>` : "";
+    const criptoBlock = (permutas || recomp || saldosCr) ? `
+      <div class="ex-h" style="margin-top:14px">Criptomonedas · permutas, recompensas y saldos</div>
+      ${permutas ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Fecha</th>
+        <th>Entregado → recibido</th><th class="num">Valor</th><th class="num">Resultado</th></tr></thead>
+        <tbody>${permutas}</tbody></table></div>` : `<p class="mut small">Ninguna permuta en ${d.ano}.</p>`}
+      ${recomp ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Fecha</th>
+        <th>Recompensa</th><th class="num">Valor al recibirla</th></tr></thead>
+        <tbody>${recomp}</tbody></table></div>${lecturas}` : ""}
+      ${saldosCr ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Moneda</th>
+        <th>Custodio</th><th class="num">Saldo a 31-12</th><th class="num">Valor a 31-12</th>
+        <th class="num">Media 4.º trim.</th></tr></thead><tbody>${saldosCr}</tbody></table></div>` : ""}` : "";
+    // F6: donaciones, herencias, derechos y liberadas del año, y la DT 9ª.
+    const lu = d.lucrativas || { donaciones: [], recibidas: [], derechos: [], liberadas: [], notas: [] };
+    const nulo = (v, why) => v == null ? `<span class="mut small">${esc(why || "—")}</span>` : eur(v);
+    const lucFilas = [
+      ...lu.donaciones.map((x) => `<tr><td>${esc(x.fecha || "—")}</td><td>Donación entregada · ${esc(x.clave)}</td>
+        <td class="num">${nulo(x.valor, x.why)}</td><td class="num">${x.computable == null ? "—" : signed(x.computable, " €")}</td>
+        <td class="mut small">${x.perdida_no_computable ? `pérdida no computable ${eur(x.perdida_no_computable)} · ` : ""}${esc(x.texto)}</td></tr>`),
+      ...lu.recibidas.map((x) => `<tr><td>${esc(x.fecha || "—")}</td><td>${esc(x.titulo === "herencia" ? "Herencia" : "Donación recibida")} · ${esc(x.ticker)}</td>
+        <td class="num">${nulo(x.valor, x.why)}</td><td class="num">—</td><td class="mut small">${esc(x.nota)}</td></tr>`),
+      ...lu.derechos.map((x) => `<tr><td>${esc(x.fecha || "—")}</td><td>Derechos de suscripción · ${esc(x.ticker)}</td>
+        <td class="num">${nulo(x.importe, x.why)}</td><td class="num">${x.importe == null ? "—" : signed(x.importe, " €")}</td>
+        <td class="mut small">${x.retencion_estimada == null ? "" : eur(x.retencion_estimada) + " · "}${esc(x.texto)}</td></tr>`),
+      ...lu.liberadas.map((x) => `<tr><td>${esc(x.fecha || "—")}</td><td>Acciones liberadas · ${esc(x.ticker)}</td>
+        <td class="num">${qty(x.qty)}</td><td class="num">—</td>
+        <td class="mut small">${esc(x.why || "el coste de las antiguas se reparte; conservan su antigüedad")}</td></tr>`),
+    ].join("");
+    const dt9 = (d.abatimiento || []).map((x) =>
+      `<p class="perf-note">⚠ ${esc(x.clave)} · lote del ${esc(x.fecha)} (${qty(x.qty)}): ${esc(x.texto)}.</p>`).join("");
+    const lucBlock = lucFilas ? `
+      <div class="ex-h" style="margin-top:14px">Donaciones, herencias, derechos y liberadas</div>
+      <div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Fecha</th><th>Hecho</th>
+        <th class="num">Valor</th><th class="num">Computable</th><th></th></tr></thead>
+        <tbody>${lucFilas}</tbody></table></div>
+      ${lu.notas.map((n) => `<p class="mut small">${esc(n)}</p>`).join("")}` : "";
+    // F6: modelos 720 y 721. Descriptivo: «obligación de presentar», nunca qué hacer.
+    const inf = d.informativas;
+    const infBlock = inf ? `
+      <div class="ex-h" style="margin-top:14px">Modelos 720 y 721 · ${esc(inf.etiqueta)}</div>
+      <div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Bloque</th>
+        <th class="num">Valor conjunto</th><th class="num">Último declarado</th>
+        <th>Obligación de presentar</th><th></th></tr></thead><tbody>
+        ${inf.bloques.map((b) => `<tr><td>${esc(b.modelo)} · ${esc(b.nombre)} <span class="mut small">${esc(b.articulo)}</span></td>
+          <td class="num">${nulo(b.valor, "—")}</td>
+          <td class="num">${b.ultimo_declarado ? `${eur(b.ultimo_declarado.valor)} (${b.ultimo_declarado.ano})` : "—"}</td>
+          <td><b>${esc(b.obligacion)}</b></td>
+          <td class="mut small">${esc(b.motivo || b.why || "")} · plazo ${esc(b.plazo)}</td></tr>`).join("")}
+      </tbody></table></div>
+      ${inf.bloques.filter((b) => b.lineas.length).map((b) => `<div class="scroll"><table class="tbl fi-lots">
+        <thead><tr><th>${esc(b.modelo)} · ${esc(b.bloque.replace("_", " "))}</th><th>Entidad</th>
+        <th class="num">Saldo</th><th>Regla</th><th class="num">Valor</th></tr></thead><tbody>
+        ${b.lineas.map((x) => `<tr><td>${esc(x.ticker)}${x.clave !== x.ticker ? ` <span class="mut small">${esc(x.clave)}</span>` : ""}</td>
+          <td>${esc(x.entidad || "—")} ${x.pais ? `(${esc(x.pais)})` : `<span class="mut small">${esc(x.situacion)}</span>`}</td>
+          <td class="num">${qty(x.qty)}</td><td class="mut small">${esc(x.regla)}</td>
+          <td class="num">${nulo(x.valor, x.why)}</td></tr>`).join("")}</tbody></table></div>`).join("")}
+      ${(d.entidades || []).length ? `<p class="mut small">Entidades apuntadas: ${d.entidades.map((x) =>
+        `${esc(x.clave)} → ${esc(x.entidad || "—")} (${esc(x.pais)}) <button type="button" class="ghost" data-irpf-ent-del="${esc(x.clave)}" title="Quitar">×</button>`).join(" · ")}</p>` : ""}
+      ${(d.declarados || []).length ? `<p class="mut small">Declarado: ${d.declarados.map((x) =>
+        `${x.ano} · ${esc(x.modelo)} ${esc(x.bloque.replace("_", " "))}: ${eur(x.valor)} <button type="button" class="ghost" data-irpf-dec-del="${x.ano}|${esc(x.modelo)}|${esc(x.bloque)}" title="Quitar">×</button>`).join(" · ")}</p>` : ""}
+      <p class="mut small">${esc(inf.nota_sanciones)} Supuestos: ${inf.supuestos.map(esc).join(" ")}</p>` : "";
+    // F7: Cuenta Financia Europa (art. 95 ter). Lo de dentro solo integra la
+    // base al disponer; aquí se ve lo pendiente, la antigüedad y lo exento.
+    const fe = d.cuenta_fe;
+    const feBlock = fe && fe.hay ? `
+      <div class="ex-h" style="margin-top:14px">Cuenta Financia Europa · ${esc(fe.fuente)}</div>
+      ${fila("Aportaciones pendientes de recuperación", `${eur(fe.pendientes)} de ${eur(fe.limite)}`)}
+      ${fila("Exención del 100 % ya aplicada (de por vida)", `${eur(fe.exencion_usada)} de ${eur(fe.exencion_maxima)}`)}
+      ${fe.perdida_pendiente ? fila("Pérdida de disposiciones parciales pendiente (95 ter.3 c)", eur(fe.perdida_pendiente)) : ""}
+      ${fila("Renta diferida (estimación)", nulo(fe.renta_diferida_estimada, fe.why_renta_diferida))}
+      ${fe.renta_diferida_estimada != null ? `<p class="mut small">${esc(fe.why_renta_diferida)}</p>` : ""}
+      ${fe.tramos.length ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Aportación</th>
+        <th class="num">Importe</th><th class="num">Pendiente</th><th>Cumple 5 años</th><th></th></tr></thead><tbody>
+        ${fe.tramos.map((t) => `<tr><td>${esc(t.fecha)}</td><td class="num">${eur(t.importe)}</td>
+          <td class="num">${eur(t.pendiente)}</td>
+          <td>${esc(t.cumple_5_anos)}${t.mas_de_5_anos ? " · más de 5 años" : ""}</td>
+          <td><button type="button" class="ghost" data-irpf-fe-del="${t.id}" title="Quitar">×</button></td></tr>`).join("")}
+        </tbody></table></div>` : ""}
+      ${fe.disposiciones.length ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Disposición</th>
+        <th class="num">Importe</th><th class="num">Valor liquidativo</th><th class="num">Resultado</th>
+        <th class="num">Exento 100 %</th><th class="num">Exento 20 %</th><th class="num">Computable</th><th></th></tr></thead><tbody>
+        ${fe.disposiciones.map((x) => `<tr><td>${esc(x.fecha)}${x.total ? " · total" : ""}</td>
+          <td class="num">${eur(x.importe)}</td><td class="num">${eur(x.valor_liquidativo)}</td>
+          <td class="num">${signed(x.resultado, " €")}</td><td class="num">${eur(x.exencion_100)}</td>
+          <td class="num">${eur(x.exencion_20)}</td><td class="num"><b>${signed(x.computable, " €")}</b></td>
+          <td><button type="button" class="ghost" data-irpf-fe-del="${x.id_evento}" title="Quitar">×</button></td></tr>`).join("")}
+        </tbody></table></div>` : `<p class="mut small">Ninguna disposición en ${d.ano}.</p>`}
+      <p class="mut small">${esc(fe.convalidacion.texto)} (${esc(fe.convalidacion.boe)}).
+        Lagunas: ${fe.lagunas.map(esc).join(" ")}</p>` : "";
+    const aplicado = arr.aplicado.map((a) =>
+      fila(`Saldo ${a.ano_origen == null ? "sin año" : a.ano_origen} (${esc(CAJON_ES[a.cajon])}) contra ${esc(CAJON_ES[a.contra])}`,
+           "−" + eur(a.importe))).join("");
+
+    $("irpf").innerHTML = `
+      <div class="fi-two">
+        <div class="fi-block">
+          <div class="ex-h">Del libro · exacto</div>
+          ${fila("Rendimientos del capital (bruto menos gastos deducibles)", eur(ex.rendimientos.saldo))}
+          ${fila("Retenciones (pago a cuenta)", eur(ex.retenciones))}
+          ${fila("Ganancias por transmisión", eur(ex.ganancias.ganancias))}
+          ${fila("Pérdidas por transmisión", eur(ex.ganancias.perdidas))}
+          <div class="vs-row vs-tot"><span>Saldo de ganancias y pérdidas</span>
+            <b>${signed(ex.ganancias.saldo, " €")}</b></div>
+          <p class="mut small">${ex.ganancias.n} transmisiones · ${ex.rendimientos.n} cobros.
+            Lotes por ISIN, del más antiguo al más nuevo.</p>
+        </div>
+        <div class="fi-block fi-est">
+          <div class="ex-h">Integración · ${esc(est.etiqueta)}</div>
+          ${comp.ganancias_contra_rendimientos ? fila("Pérdidas compensadas con rendimientos (máx. 25 %)", "−" + eur(comp.ganancias_contra_rendimientos)) : ""}
+          ${comp.rendimientos_contra_ganancias ? fila("Rendimientos negativos compensados con ganancias (máx. 25 %)", "−" + eur(comp.rendimientos_contra_ganancias)) : ""}
+          ${aplicado}
+          ${fila("Base del ahorro: rendimientos", eur(est.base_liquidable.rendimientos))}
+          ${fila("Base del ahorro: ganancias", eur(est.base_liquidable.ganancias))}
+          <div class="vs-row vs-tot"><span>Base liquidable del ahorro</span><b>${eur(est.base_liquidable.total)}</b></div>
+          ${cuota ? `
+            ${fila("Cuota estatal (estimación)", eur(cuota.estatal))}
+            ${fila("Cuota autonómica (estimación)", eur(cuota.autonomica))}
+            <div class="vs-row vs-tot"><span>Cuota íntegra del ahorro (estimación)</span>
+              <b style="color:${NEG}">${eur(cuota.total)}</b></div>
+            <p class="mut small">Escala: ${esc(cuota.fuente)}</p>`
+          : `<p class="mut">Sin cuota estimada: ${esc(est.why)}.</p>`}
+        </div>
+      </div>
+      ${d.avisos.map((a) => `<p class="perf-note">⚠ ${esc(a)}</p>`).join("")}
+      ${divBlock(d)}
+      <div class="ex-h" style="margin-top:14px">Saldos negativos pendientes · ${arr.anos} años</div>
+      ${pend ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Origen</th><th>Cajón</th>
+        <th class="num">Importe</th><th class="num">Queda</th><th>Caduca</th><th></th></tr></thead>
+        <tbody>${pend}</tbody></table></div>` : `<p class="mut small">Ninguno a la entrada de ${d.ano}.</p>`}
+      <div class="ex-h" style="margin-top:14px">Pérdidas en suspenso · valores homogéneos en la ventana</div>
+      ${suspenso ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Valor</th>
+        <th class="num">Importe</th><th>Lote</th><th>Estado</th></tr></thead>
+        <tbody>${suspenso}</tbody></table></div>` : `<p class="mut small">Ninguna a 31-12-${d.ano}.</p>`}
+      ${notasR7}
+      <div class="ex-h" style="margin-top:14px">Traspasos entre fondos · sin transmisión (art. 94)</div>
+      ${traspasos ? `<div class="scroll"><table class="tbl fi-lots"><thead><tr><th>Fecha</th>
+        <th>Origen → destino</th><th class="num">Coste trasladado</th><th>Antigüedad conservada</th>
+        <th></th></tr></thead><tbody>${traspasos}</tbody></table></div>`
+        : `<p class="mut small">Ninguno en ${d.ano}.</p>`}
+      ${criptoBlock}
+      ${lucBlock}
+      ${dt9}
+      ${infBlock}
+      ${feBlock}
+      ${retenc ? `<div class="ex-h" style="margin-top:14px">Retención en reembolsos y ventas de ETF · estimación</div>${retenc}` : ""}
+      <p class="mut small"><b>Esto no es asesoramiento fiscal.</b> Los cajones salen de este
+        libro; la base y la cuota no conocen las rentas del ahorro de fuera de esta cartera ni
+        el régimen foral. Supuestos: ${d.supuestos.map(esc).join(" ")}</p>`;
+
+    // El formulario vive en la plantilla, no en este innerHTML: se engancha con
+    // `onsubmit` para que repintar el ejercicio no acumule oyentes.
+    $("irpf-form").onsubmit = async (ev) => {
+      ev.preventDefault();
+      const body = { ano_origen: $("irpf-f-ano").value, cajon: $("irpf-f-cajon").value,
+                     importe: $("irpf-f-imp").value };
+      const r = await send("/api/cartera/irpf/saldos", { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { $("irpf-f-msg").textContent = j.error || "No se pudo apuntar."; return; }
+      $("irpf-f-msg").textContent = "";
+      $("irpf-f-imp").value = "";
+      loadIrpf();
+    };
+    // F6: entidad de cada valor y último valor declarado del 720/721. Un fallo
+    // se dice en la misma línea, como en los saldos.
+    const enviar = async (url, body) => {
+      const r = await send(url, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({}));
+      $("irpf-i-msg").textContent = r.ok ? "" : (j.error || "No se pudo guardar.");
+      if (r.ok) loadIrpf();
+    };
+    $("irpf-ent-form").onsubmit = (ev) => {
+      ev.preventDefault();
+      enviar("/api/cartera/irpf/entidades", { clave: $("irpf-e-clave").value.trim(),
+        entidad: $("irpf-e-ent").value, pais: $("irpf-e-pais").value });
+    };
+    $("irpf-dec-form").onsubmit = (ev) => {
+      ev.preventDefault();
+      const [modelo, bloque] = $("irpf-d-bloque").value.split("|");
+      enviar("/api/cartera/irpf/declarado", { ano: $("irpf-d-ano").value, modelo, bloque,
+        valor: $("irpf-d-valor").value });
+    };
+    $("irpf-fe-form").onsubmit = (ev) => {
+      ev.preventDefault();
+      enviar("/api/cartera/irpf/cuenta-fe", { tipo: $("irpf-fe-tipo").value,
+        fecha: $("irpf-fe-fecha").value, importe: $("irpf-fe-imp").value,
+        valor_liquidativo: $("irpf-fe-vl").value });
+    };
+    $("irpf").querySelectorAll("[data-irpf-fe-del]").forEach((b) => b.addEventListener("click", () =>
+      enviar("/api/cartera/irpf/cuenta-fe", { id: Number(b.dataset.irpfFeDel), delete: true })));
+    $("irpf").querySelectorAll("[data-irpf-ent-del]").forEach((b) => b.addEventListener("click", () =>
+      enviar("/api/cartera/irpf/entidades", { clave: b.dataset.irpfEntDel, delete: true })));
+    $("irpf").querySelectorAll("[data-irpf-dec-del]").forEach((b) => b.addEventListener("click", () => {
+      const [ano, modelo, bloque] = b.dataset.irpfDecDel.split("|");
+      enviar("/api/cartera/irpf/declarado", { ano, modelo, bloque, delete: true });
+    }));
+    $("irpf").querySelectorAll("[data-irpf-del]").forEach((b) => b.addEventListener("click", async () => {
+      // Un fallo se dice, como en el alta: repintar sin más dejaría creer que
+      // el saldo se quitó.
+      const r = await send("/api/cartera/irpf/saldos", { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: Number(b.dataset.irpfDel), delete: true }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { $("irpf-f-msg").textContent = j.error || "No se pudo quitar."; return; }
+      $("irpf-f-msg").textContent = "";
+      loadIrpf();
+    }));
   }
 
   // Un porcentaje de caída no duele hasta que se ve en euros. La traducción va
@@ -1932,15 +2330,43 @@
   // Un dividendo no tiene ni cantidad ni precio: tiene un IMPORTE y una
   // retención. Reusar las mismas casillas con las mismas etiquetas es como se
   // acaba apuntando un cobro de 45 € como una compra de 45 títulos.
+  // Un gasto de custodia es aún más corto: sólo un importe. Se guarda con
+  // cantidad 0 (el servidor la fuerza), así que esas casillas se apagan.
   function sideMode() {
-    const div = $("f-side").value === "div";
-    $("f-qty-lbl").textContent = div ? "Títulos (opcional)" : "Cantidad";
-    $("f-price-lbl").textContent = div ? "Importe" : "Precio";
-    $("f-fee-lbl").textContent = div ? "Retención" : "Comisión";
-    $("f-qty").required = !div;
-    $("f-qty").placeholder = div ? "déjalo vacío si sólo sabes el total" : "10";
-    $("f-price").placeholder = div ? "45.20" : "450.20";
-    $("f-ccy").hidden = div ? true : $("f-ccy").hidden;
+    const side = $("f-side").value, div = side === "div", gasto = side === "gasto";
+    const tr = side === "traspaso";
+    // Una recompensa (staking, airdrop) entra sin pagar nada: unidades y su
+    // valor de mercado del día, que será su coste fiscal. Sin comisión.
+    const rec = side === "recompensa";
+    // F6: herencia y donación van al valor del ISD por título; las liberadas
+    // no tienen precio (el servidor lo deja a 0); los derechos se cuentan por
+    // número de derechos y su precio unitario.
+    const luc = ["donacion", "herencia_in", "donacion_in"].includes(side);
+    const lib = side === "liberadas", der = side === "venta_derechos";
+    const importe = div || gasto;
+    $("f-qty-lbl").textContent = div ? "Títulos (opcional)" : tr ? "Participaciones de origen"
+      : der ? "Número de derechos" : lib ? "Acciones liberadas" : "Cantidad";
+    $("f-price-lbl").textContent = importe ? "Importe" : tr ? "Valor liquidativo de origen (opcional)"
+      : rec ? "Valor de mercado por unidad" : luc ? "Valor del ISD por título"
+      : der ? "Precio por derecho" : lib ? "Sin precio" : "Precio";
+    $("f-price").required = !tr && !lib;
+    $("f-price").disabled = lib;
+    if (lib) $("f-price").value = "";
+    $("f-dest").required = tr; $("f-dest-qty").required = tr; $("f-dest-nav").required = tr;
+    $("f-fee-lbl").textContent = div ? "Retención total" : "Comisión";
+    $("f-qty").required = !importe;
+    $("f-qty").disabled = gasto;
+    $("f-fee").disabled = gasto || tr || rec || lib;
+    $("f-qty").placeholder = div ? "déjalo vacío si sólo sabes el total" : gasto ? "—" : "10";
+    $("f-fee").placeholder = div ? "o el desglose de abajo" : "0";
+    $("f-price").placeholder = div ? "45.20" : gasto ? "12.00" : "450.20";
+    $("f-ccy").hidden = importe ? true : $("f-ccy").hidden;
+    document.querySelectorAll("#add-form .f-div").forEach((x) => (x.hidden = !div));
+    document.querySelectorAll("#add-form .f-gasto").forEach((x) => (x.hidden = !gasto));
+    document.querySelectorAll("#add-form .f-tr").forEach((x) => (x.hidden = !tr));
+    document.querySelectorAll("#add-form .f-luc").forEach((x) => (x.hidden = !luc));
+    document.querySelectorAll("#add-form .f-lib").forEach((x) => (x.hidden = !lib));
+    document.querySelectorAll("#add-form .f-der").forEach((x) => (x.hidden = !der));
   }
   $("f-side").addEventListener("change", sideMode);
 
@@ -1954,7 +2380,11 @@
     $("f-qty").value = m.quantity ?? "";
     $("f-price").value = m.price ?? "";
     $("f-fee").value = m.fee ?? "";
+    $("f-pais").value = m.div_pais || "";
+    $("f-ret-origen").value = m.ret_origen ?? "";
+    $("f-ret-es").value = m.ret_es ?? "";
     $("f-note").value = m.note || "";
+    $("f-cuenta").checked = m.cuenta === "CAIFE";
     // El instrumento se conserva tal cual salvo que se elija otro: `sel` queda
     // a null y el PATCH sólo manda el ticker, así que el nombre y el tipo
     // guardados no se pisan con los de una búsqueda que nadie hizo.
@@ -1968,7 +2398,10 @@
 
   function cancelEdit() {
     EDITING = null;
-    ["f-ticker", "f-qty", "f-price", "f-fee", "f-note"].forEach((i) => ($(i).value = ""));
+    ["f-ticker", "f-qty", "f-price", "f-fee", "f-note", "f-pais", "f-ret-origen", "f-ret-es",
+     "f-dest", "f-dest-qty", "f-dest-nav"]
+      .forEach((i) => ($(i).value = ""));
+    $("f-cuenta").checked = false;
     sel = null; fPick.hidden = true; fRes.hidden = true; $("f-ccy").hidden = true;
     $("f-submit").textContent = "Añadir";
     $("f-cancel").hidden = true;
@@ -1998,12 +2431,42 @@
   // alta manual — y corrección, que es el mismo formulario con otro destino
   $("add-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    // Un traspaso va a su propia ruta: son dos movimientos enlazados, y el
+    // servidor valida que los dos sean fondos y que haya participaciones.
+    if ($("f-side").value === "traspaso" && !EDITING) {
+      const tb = { date: $("f-date").value, origen: fTk.value, qty: $("f-qty").value,
+        destino: $("f-dest").value, qty_destino: $("f-dest-qty").value,
+        precio_destino: $("f-dest-nav").value, note: $("f-note").value };
+      if ($("f-price").value !== "") tb.precio_origen = $("f-price").value;
+      if (sel && sel.symbol === fTk.value.trim()) tb.symbol = 1;
+      status("Guardando traspaso…");
+      const r = await send("/api/cartera/traspaso", { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(tb) });
+      const d = await r.json();
+      if (d.error) { status(""); alert(d.error); return; }
+      cancelEdit();
+      render(d); status((d.avisos || []).join(" "));
+      return;
+    }
     const body = { date: $("f-date").value, ticker: fTk.value, side: $("f-side").value,
-      quantity: $("f-qty").value, price: $("f-price").value, fee: $("f-fee").value, note: $("f-note").value };
+      quantity: $("f-qty").value, price: $("f-price").value, fee: $("f-fee").value, note: $("f-note").value,
+      // Siempre viaja: vacío la quita al corregir, y marcada en un lado que no
+      // cabe en la cuenta la rechaza el servidor con su motivo.
+      cuenta: $("f-cuenta").checked ? "CAIFE" : "" };
     // Una cantidad vacía sólo es legítima en un dividendo (el servidor la toma
     // como una unidad al importe). En cualquier otro caso mandar "" convertiría
     // la casilla en blanco en un cero, así que se queda fuera del cuerpo.
     if (body.quantity === "" && body.side === "div") delete body.quantity;
+    if (body.side === "gasto") { delete body.quantity; delete body.fee; }
+    if (body.side === "liberadas") { delete body.price; delete body.fee; }
+    // El desglose sólo viaja en un dividendo. Una retención total vacía con
+    // desglose se queda fuera del cuerpo: el servidor la calcula como suma.
+    if (body.side === "div") {
+      body.div_pais = $("f-pais").value.trim();
+      body.ret_origen = $("f-ret-origen").value;
+      body.ret_es = $("f-ret-es").value;
+      if (body.fee === "" && (body.ret_origen !== "" || body.ret_es !== "")) delete body.fee;
+    }
     if (sel && sel.symbol === fTk.value.trim()) { body.name = sel.name; body.kind = sel.kind; body.symbol = 1; }
     const editing = EDITING;
     status(editing ? "Guardando cambios…" : "Guardando…");

@@ -55,8 +55,120 @@ def test_ningun_aviso_es_una_orden_de_comprar_o_vender():
         eff_n_corr=1.2, eff_n_weights=1.9, coverage_pct=55.0,
         months_since_contribution=9, n_undated=2))
     texto = " ".join(f"{x['title']} {x['why']}" for x in a).lower()
-    for verbo in ("deberías", "compra", "vende", "recomend", "conviene",
-                  "aprovecha", "es momento"):
+    for verbo in VERBOS_DE_ORDEN:
+        assert verbo not in texto, f"aparece «{verbo}»"
+
+
+VERBOS_DE_ORDEN = ("deberías", "compra", "vende", "recomend", "conviene",
+                   "aprovecha", "es momento")
+
+
+def _textos(x):
+    """Todas las cadenas de una salida anidada, claves incluidas."""
+    if isinstance(x, dict):
+        return [t for k, v in x.items() for t in (str(k), *_textos(v))]
+    if isinstance(x, (list, tuple)):
+        return [t for v in x for t in _textos(v)]
+    return [x] if isinstance(x, str) else []
+
+
+def test_ningun_texto_fiscal_es_una_orden():
+    """Plan §3.3: lo fiscal describe «qué pasaría», nunca «qué hacer». Se
+    recorren TODOS los textos que producen los módulos del IRPF, con un libro
+    que pasa por cada rama que escribe algo: cambio que falta, títulos que no
+    están, símbolo sin ISIN, saldo sin año, hecho sin fecha, año sin escala."""
+    from cartera.irpf.ejercicio import ejercicio
+    from cartera.irpf.lotes import hechos_fiscales, publicar
+
+    class Mercado:
+        def warm(self, t): pass
+        def currency(self, t): return "USD" if t == "USX" else "EUR"
+        def base_factor(self, c): return (c, 1.0)
+        def fx_series(self, c): return None
+        def fx_now(self, c): return None if c == "USD" else 1.0
+        def last_price(self, t): return 1.0
+
+    def m(i, side, q, px, date, tk):
+        return {"id": i, "date": date, "ticker": tk, "side": side, "quantity": q,
+                "price": px, "fee": 0.0, "name": "", "kind": ""}
+
+    movs = [m(1, "buy", 10, 100, "2023-01-01", "IE00B4L5Y983.SG"),
+            m(2, "sell", 10, 50, "2023-05-01", "IE00B4L5Y983.DE"),
+            m(3, "buy", 1, 10, "2024-01-01", "USX"),
+            m(4, "sell", 1, 12, "2025-01-01", "USX"),
+            m(5, "div", 1, 5, "2025-02-01", "USX"),
+            m(6, "sell", 3, 1, "2025-03-01", "0P0001CLDK.F"),
+            m(7, "sell", 1, 1, "", "ZZZ"),
+            # F3: dividendo con país sin convenio, otro sin desglosar y un gasto.
+            {**m(8, "div", 1, 100, "2025-04-01", "BRX"), "fee": 30.0,
+             "div_pais": "BR", "ret_origen": 30.0, "ret_es": 0.0},
+            {**m(9, "div", 1, 100, "2025-04-02", "USY"), "fee": 30.0,
+             "div_pais": "US", "ret_origen": 30.0, "ret_es": 0.0},
+            {**m(10, "div", 1, 50, "2025-04-03", "BRX"), "fee": 5.0},
+            m(11, "gasto", 0, 12, "2025-12-31", "BRX"),
+            # F5: permuta sin valor del dólar, par con euro, recompensa y un par
+            # contra otra cripto, que no tiene valor en euros.
+            {**m(12, "buy", 1, 100, "2025-01-05", "BTC-EUR"), "kind": "Cripto"},
+            {**m(13, "sell", 0.5, 3000, "2025-01-06", "BTC-USDC"), "kind": "Cripto"},
+            {**m(14, "buy", 1, 0.1, "2025-01-07", "ETH-BTC"), "kind": "Cripto"},
+            {**m(15, "recompensa", 1, 10, "2025-01-08", "SOL-USDT"), "kind": "Cripto"},
+            {**m(16, "recompensa", 1, 10, "2025-01-09", "SOL-EUR"), "kind": "Cripto"}]
+    from cartera.irpf.cripto import saldos_fin_de_ano
+    hechos = hechos_fiscales(movs, Mercado())
+    saldos = [{"id": 1, "ano_origen": None, "cajon": "ganancias", "importe": 10.0}]
+    salidas = [publicar(h) for h in hechos]
+    salidas += [ejercicio(hechos, a, saldos) for a in (2010, 2023, 2024, 2025, 2027)]
+    salidas += [saldos_fin_de_ano(movs, 2025, Mercado(), hoy=h) for h in ("2026-01-02", "2025-06-01")]
+    texto = " ".join(_textos(salidas)).lower()
+    assert "sin año" in texto and "homogeneidad sin confirmar" in texto  # sí hay texto
+    assert "sin tipo de convenio" in texto and "recuperable en origen" in texto
+    assert "sin desglosar" in texto
+    assert "clasificación sin confirmar" in texto and "criptomonedas" in texto
+    assert "sin valor en euros de btc" in texto and "no ha terminado" in texto
+    for verbo in VERBOS_DE_ORDEN:
+        assert verbo not in texto, f"aparece «{verbo}»"
+
+
+def test_ningun_texto_fiscal_de_f6_es_una_orden():
+    """F6: donación, herencia, derechos, liberadas, DT 9ª y modelos 720/721.
+    Un libro que pasa por cada rama que escribe algo, claves incluidas."""
+    import pandas as pd
+
+    from cartera.irpf.ejercicio import ejercicio
+    from cartera.irpf.informativas import modelos_720_721
+    from cartera.irpf.lotes import hechos_fiscales, publicar
+
+    class Mercado:
+        def warm(self, t): pass
+        def currency(self, t): return "EUR"
+        def base_factor(self, c): return (c, 1.0)
+        def fx_series(self, c): return None
+        def fx_now(self, c): return 1.0
+        def last_price(self, t): return 1.0
+        def price_series(self, t):
+            return pd.Series([100.0], index=pd.to_datetime(["2025-12-31"])) if t == "AAA" else None
+
+    def m(i, side, q, px, date, tk="AAA", kind=""):
+        return {"id": i, "date": date, "ticker": tk, "side": side, "quantity": q,
+                "price": px, "fee": 0.0, "name": "", "kind": kind, "source_id": None}
+
+    movs = [m(1, "buy", 10, 1, "1990-01-01"), m(2, "buy", 10, 20, "2024-01-01"),
+            m(3, "liberadas", 2, 0, "2024-06-01"), m(4, "venta_derechos", 10, 1, "2025-01-02"),
+            m(5, "donacion", 12, 5, "2025-02-01"), m(6, "herencia_in", 1000, 60, "2023-01-01"),
+            m(7, "sell", 1, 70, "2025-03-01"), m(8, "donacion_in", 1, 5, "2025-03-02", "BBB"),
+            m(9, "liberadas", 1, 0, "2025-03-03", "CCC"),
+            m(10, "buy", 1, 100, "2025-01-01", "BTC-EUR", "Cripto")]
+    hechos = hechos_fiscales(movs, Mercado())
+    salidas = [publicar(h) for h in hechos] + [ejercicio(hechos, 2025), ejercicio(hechos, 2023)]
+    ent = {"AAA": {"entidad": "X", "pais": "DE"}, "BBB": {"entidad": "Y", "pais": "ES"}}
+    dec = [{"ano": 2024, "modelo": "720", "bloque": "valores", "valor": 1.0}]
+    for hoy in ("2026-02-01", "2025-06-01"):
+        salidas.append(modelos_720_721(movs, 2025, Mercado(), ent, dec, hoy=hoy))
+    salidas.append(modelos_720_721(movs, 2025, Mercado(), {}, (), hoy="2026-02-01"))
+    texto = " ".join(_textos(salidas)).lower()
+    assert "dt 9ª" in texto and "pacto sucesorio" in texto and "c-788/19" in texto
+    assert "sts 616/2024" in texto and "101.6" in texto and "falta la entidad" in texto
+    for verbo in VERBOS_DE_ORDEN:
         assert verbo not in texto, f"aparece «{verbo}»"
 
 
@@ -261,3 +373,73 @@ def test_una_caida_sin_recuperar_no_inventa_la_linea_de_recuperacion():
     d = diary([], drawdown={"max": -0.2, "peak": "2024-01-01",
                             "trough": "2024-03-01", "recovered": None})
     assert "rec" not in {x["kind"] for x in d}
+
+
+def test_ningun_texto_fiscal_de_f7_es_una_orden():
+    """F7: el bloque de la Cuenta Financia Europa, con errores, avisos,
+    supuestos y lagunas, claves incluidas."""
+    from cartera.irpf import cuenta_fe as C
+    from cartera.irpf.lotes import hechos_fiscales
+
+    class Mercado:
+        def warm(self, t): pass
+        def currency(self, t): return "EUR"
+        def base_factor(self, c): return (c, 1.0)
+        def fx_series(self, c): return None
+        def fx_now(self, c): return 1.0
+        def last_price(self, t): return None
+
+    def m(i, side, q, px, date, cuenta=None):
+        return {"id": i, "date": date, "ticker": "IE00B4L5Y983.DE", "side": side,
+                "quantity": q, "price": px, "fee": 0.0, "name": "", "kind": "",
+                "cuenta": cuenta}
+
+    movs = [m(1, "buy", 10, 100, "2026-01-01"), m(2, "sell", 10, 80, "2026-03-01"),
+            m(3, "buy", 10, 80, "2026-03-15", "CAIFE"), m(4, "sell", 5, 90, "2026-04-01", "CAIFE")]
+    ev = [{"id": 1, "tipo": "aportacion", "fecha": "2026-01-01", "importe": 20_000},
+          {"id": 2, "tipo": "aportacion", "fecha": "2026-02-01", "importe": 200_000},
+          {"id": 3, "tipo": "disposicion", "fecha": "2027-01-01", "importe": 5, "valor_liquidativo": None},
+          {"id": 4, "tipo": "disposicion", "fecha": "2032-01-02", "importe": 9, "valor_liquidativo": 8},
+          {"id": 5, "tipo": "disposicion", "fecha": "2032-01-02", "importe": 30_000,
+           "valor_liquidativo": 30_000}]
+    h = hechos_fiscales(movs, Mercado())
+    salidas = [C.del_ano(ev, movs, a, Mercado(), hoy="2032-06-01", hechos=h) for a in (2026, 2032)]
+    texto = " ".join(_textos(salidas)).lower()
+    assert "150.000" in texto and "valor liquidativo" in texto and "33.5" in texto
+    assert "95 ter.10" in texto and "sin precio" in texto
+    for verbo in VERBOS_DE_ORDEN:
+        assert verbo not in texto, f"aparece «{verbo}»"
+
+
+def test_ningun_texto_del_simulador_es_una_orden_ni_elige_escenario():
+    """Plan §3.3 y F8: el simulador describe qué cambiaría en cada escenario.
+    Además de las órdenes, no puede calificar uno frente a otro: «mejor» o
+    «peor» ya es elegir. Se recorren textos y claves de todas las ramas que
+    escriben algo: pérdida diferida, día D, permuta, saldo que caduca y cambio
+    que falta."""
+    from test_irpf_cripto import LIBRO, USD_090
+    from test_irpf_cripto import Mercado as MercadoCripto
+    from test_irpf_lotes import FakeMarket, mov
+
+    from cartera.irpf.simulador import comparar, simular
+
+    etf = "IE00B4L5Y983.DE"
+    salidas = [
+        simular([mov(1, "buy", 10, 100.0, "2025-01-10", etf),
+                 mov(2, "buy", 5, 100.0, "2025-10-15", etf)], FakeMarket(),
+                ticker=etf, qty=10, price=50.0, hoy="2025-11-29"),
+        simular(LIBRO[:2], MercadoCripto(USD_090), ticker="BTC-USDC", qty=1, price=1.0,
+                hoy="2025-02-01"),
+        simular([mov(1, "buy", 10, 100.0, "2024-01-10", "USX")],
+                FakeMarket(ccy={"USX": "USD"}, fx={}), ticker="USX", qty=10, price=150.0,
+                hoy="2025-11-29"),
+        comparar([mov(1, "buy", 10, 300.0, "2021-01-10", "AAA"),
+                  mov(2, "sell", 10, 100.0, "2021-06-01", "AAA"),
+                  mov(3, "buy", 10, 100.0, "2024-01-10", "0P0001CLDK.F")], FakeMarket(),
+                 ticker="0P0001CLDK.F", qty=10, price=150.0, hoy="2025-11-29",
+                 fechas=("2025-12-15",)),
+    ]
+    texto = " ".join(_textos(salidas)).lower()
+    assert "caduca al cierre" in texto and "valores homogéneos" in texto
+    for verbo in (*VERBOS_DE_ORDEN, "mejor", "peor"):
+        assert verbo not in texto, f"aparece «{verbo}»"

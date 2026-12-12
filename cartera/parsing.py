@@ -38,10 +38,26 @@ COLSYN = {
     "fee": {"comision", "fee", "fees", "gastos", "coste", "costes", "comisiones", "corretaje"},
     "name": {"nombre", "name", "denominacion", "fondo", "descripcion del activo", "nombre del activo"},
     "note": {"nota", "note", "comentario", "observaciones"},
+    # Desglose del dividendo (fase F3). Sinónimos ESTRECHOS a propósito: una
+    # columna «Retención» suelta de un extracto es la total, que ya va en
+    # `fee`, y leerla como si fuera la de origen inventaría el reparto.
+    "div_pais": {"pais_div", "pais div", "pais origen", "pais del emisor", "div_pais"},
+    "ret_origen": {"ret_origen", "retencion origen", "retencion en origen"},
+    "ret_es": {"ret_es", "retencion espana", "retencion espanola"},
+    # Enlace de las dos patas de un traspaso entre IIC (fase F4). Solo el
+    # nombre propio: una columna «Traspaso» de un extracto no es un enlace.
+    "traspaso_id": {"traspaso_id", "id traspaso"},
 }
 
-CARTERA_EXPORT_COLS = ["fecha", "ticker", "nombre", "tipo", "cantidad", "precio",
-                       "comision", "nota"]
+# Las tres columnas del desglose van AL FINAL: un fichero exportado antes de
+# F3 (las ocho primeras) se sigue reconociendo como propio al importarlo.
+CARTERA_EXPORT_COLS_V1 = ["fecha", "ticker", "nombre", "tipo", "cantidad", "precio",
+                          "comision", "nota"]
+CARTERA_EXPORT_COLS_V2 = [*CARTERA_EXPORT_COLS_V1, "pais_div", "ret_origen", "ret_es"]
+# F4 añade el enlace del traspaso, también al final: las dos cabeceras de
+# antes se siguen reconociendo como propias.
+CARTERA_EXPORT_COLS = [*CARTERA_EXPORT_COLS_V2, "traspaso_id"]
+CARTERA_EXPORT_HEADERS = (CARTERA_EXPORT_COLS, CARTERA_EXPORT_COLS_V2, CARTERA_EXPORT_COLS_V1)
 
 _ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
 # El identificador de Morningstar de un fondo sin bolsa, con o sin la plaza:
@@ -166,6 +182,10 @@ _SIDE_WORDS = {
     "div": {"div", "dividendo", "dividendos", "dividend", "dividends", "cupon",
             "cupones", "coupon", "reparto", "distribucion", "interes",
             "intereses", "rendimiento", "rendimientos"},
+    # Gasto de administración y depósito (art. 26.1 a LIRPF): resta del cajón
+    # de rendimientos. Va por delante de compra y venta porque un extracto lo
+    # escribe «Cargo custodia», y «cargo» sola es una compra.
+    "gasto": {"gasto", "custodia"},
 }
 # Los códigos de una letra y los signos sólo valen cuando son el valor ENTERO.
 # Como subcadena están en todas partes —un guion dentro de una fecha, la "s" de
@@ -175,10 +195,72 @@ _SIDE_CODES = {"c": "buy", "b": "buy", "+": "buy",
                "d": "div"}
 
 
+# Las dos patas de un traspaso entre IIC (F4) solo se reconocen por su código
+# EXACTO, nunca por palabras sueltas: un extracto que dice «Traspaso salida» se
+# ha leído siempre como venta, y cambiarlo ahora reinterpretaría ficheros que
+# ya se importaron. El traspaso de verdad lleva además su `traspaso_id`.
+_TRASPASO_CODES = {"traspaso_out": "traspaso_out", "traspaso_in": "traspaso_in",
+                   "traspaso_salida": "traspaso_out", "traspaso_entrada": "traspaso_in"}
+TRASPASO_SIDES = ("traspaso_out", "traspaso_in")
+# Staking o airdrop de una criptomoneda (F5): suma unidades sin que se pague
+# nada. También solo por su código exacto: «staking» o «airdrop» sueltas se han
+# leído siempre por el signo, y reinterpretar ficheros ya importados no toca.
+_RECOMPENSA_CODES = {"recompensa": "recompensa"}
+# Fase F6: donaciones, herencias, derechos de suscripción y acciones liberadas.
+# Solo por su código EXACTO (el canónico que guarda la base y el texto del
+# CSV), por la misma razón que el traspaso: «Derechos» o «Acciones liberadas»
+# sueltas en un extracto se han leído siempre por el signo de la cantidad.
+_F6_CODES = {"donacion": "donacion", "donacion_entregada": "donacion",
+             "donacion_in": "donacion_in", "donacion_recibida": "donacion_in",
+             "herencia_in": "herencia_in", "herencia": "herencia_in",
+             "liberadas": "liberadas", "acciones_liberadas": "liberadas",
+             "venta_derechos": "venta_derechos"}
+# Adquisiciones a título lucrativo (art. 36 LIRPF): entran al valor del ISD.
+LUCRATIVAS_IN = ("herencia_in", "donacion_in")
+F6_SIDES = ("donacion", *LUCRATIVAS_IN, "liberadas", "venta_derechos")
+
+
+def signo_titulos(side) -> int:
+    """+1 si el movimiento suma títulos, −1 si los resta, 0 si no los toca.
+
+    Un solo sitio para la regla que antes se repetía como `1 if buy else −1`:
+    con el traspaso, la entrada suma aunque no sea una compra. Lo que no se
+    conoce sigue restando, que era el comportamiento de siempre.
+    """
+    # La venta de derechos de suscripción (F6) no toca las acciones: el
+    # derecho se separa del título y se transmite solo.
+    if side in ("div", "gasto", "venta_derechos"):
+        return 0
+    return 1 if side in ("buy", "traspaso_in", "recompensa", "liberadas",
+                         *LUCRATIVAS_IN) else -1
+
+
+def ordenar_libro(movs):
+    """Los movimientos en el orden en que se recorre el libro.
+
+    Sin fecha al final y, a igualdad, por id. La entrada de un traspaso va
+    siempre DESPUÉS de su salida, aunque un CSV la traiga con un id menor o una
+    fecha anterior: sus lotes salen de la salida, y procesarla antes la dejaría
+    sin nada que heredar. `compute()` y el FIFO fiscal usan esta misma función
+    para que el lote «más antiguo» sea el mismo en los dos.
+    """
+    salida = {m.get("traspaso_id"): (m["date"] or FAR_FUTURE, m["id"]) for m in movs
+              if m.get("side") == "traspaso_out" and m.get("traspaso_id")}
+
+    def clave(m):
+        k = (m["date"] or FAR_FUTURE, m["id"])
+        if m.get("side") == "traspaso_in" and m.get("traspaso_id") in salida:
+            k = max(k, salida[m["traspaso_id"]])
+            return (k[0], 1, k[1], m["id"])
+        return (k[0], 0, k[1], m["id"])
+
+    return sorted(movs, key=clave)
+
+
 def norm_side(v, qty=None):
     """Dirección del movimiento: código exacto, palabras enteras, signo, y compra.
 
-    Devuelve "buy", "sell" o "div". El vocabulario desconocido cae al SIGNO de
+    Devuelve "buy", "sell", "div", "gasto", una pata de traspaso o "recompensa". El vocabulario desconocido cae al SIGNO de
     la cantidad y no a una suposición a partir de la primera letra: equivocarse
     aquí invierte una operación en silencio.
 
@@ -193,8 +275,14 @@ def norm_side(v, qty=None):
         return sign
     if s in _SIDE_CODES:
         return _SIDE_CODES[s]
+    if s in _TRASPASO_CODES:
+        return _TRASPASO_CODES[s]
+    if s in _RECOMPENSA_CODES:
+        return _RECOMPENSA_CODES[s]
+    if s in _F6_CODES:
+        return _F6_CODES[s]
     words = set(re.findall(r"[a-z]+", s))
-    for side in ("div", "sell", "buy"):                # renta > venta explícita > compra
+    for side in ("div", "gasto", "sell", "buy"):       # renta > gasto > venta > compra
         if words & _SIDE_WORDS[side]:
             return side
     return sign
@@ -203,7 +291,26 @@ def norm_side(v, qty=None):
 # El texto que se escribe en el CSV y el que se lee en pantalla. Palabra
 # completa, nunca un código de una letra: una "d" suelta en una hoja de cálculo
 # está a un dedazo de ser otra cosa.
-SIDE_ES = {"buy": "compra", "sell": "venta", "div": "dividendo"}
+SIDE_ES = {"buy": "compra", "sell": "venta", "div": "dividendo", "gasto": "gasto",
+           "traspaso_out": "traspaso_salida", "traspaso_in": "traspaso_entrada",
+           "recompensa": "recompensa", "donacion": "donacion_entregada",
+           "donacion_in": "donacion_recibida", "herencia_in": "herencia",
+           "liberadas": "acciones_liberadas", "venta_derechos": "venta_derechos"}
+
+# El país de un dividendo: ISO 3166-1 alfa-2, que es lo que usan el modelo 100
+# y los convenios. Un nombre («Estados Unidos») no se traduce: adivinarlo es
+# justo lo que no se hace con un dato fiscal.
+_PAIS_RE = re.compile(r"^[A-Z]{2}$")
+
+
+def norm_pais(x) -> str | None:
+    """`"us"` → `"US"`; vacío → None; cualquier otra cosa → ValueError."""
+    s = "" if x is None else str(x).strip().upper()
+    if not s or s == "NAN":
+        return None
+    if not _PAIS_RE.match(s):
+        raise ValueError("el país va en código ISO de dos letras (US, DE, FR…)")
+    return s
 
 
 def side_es(side: str) -> str:

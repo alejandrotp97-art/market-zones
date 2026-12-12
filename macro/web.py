@@ -18,6 +18,7 @@ import time
 from flask import Blueprint, jsonify
 
 from . import build as B
+from . import liquidity as L
 
 bp = Blueprint("ciclo", __name__)
 log = logging.getLogger(__name__)
@@ -63,6 +64,50 @@ def api_ciclo():
                 _lock.release()
         elif snap is None:
             return jsonify({"error": "Calculando el ciclo; vuelve a cargar en unos segundos."}), 503
+        else:
+            snap = {**snap, "stale": True}
+    resp = jsonify(snap)
+    resp.headers["Cache-Control"] = "private, max-age=300"
+    return resp
+
+
+# --- /api/cartera/liquidez ----------------------------------------------------
+# La foto de liquidez es DIARIA (timer market-zones-liquidez). Un día y dos horas
+# de margen; con fuentes de disco (red caída al hacerla) se reintenta a las 6 h.
+LIQ_MAX_AGE_S = 26 * 3600
+_liq_lock = threading.Lock()
+_liq_last_fail = 0.0
+
+
+def _liq_fresh(snap: dict | None) -> bool:
+    if snap is None:
+        return False
+    age = time.time() - float(snap.get("generated_at", 0))
+    stale_inputs = bool((snap.get("sources") or {}).get("stale"))
+    return age < (STALE_SOURCES_MAX_AGE_S if stale_inputs else LIQ_MAX_AGE_S)
+
+
+@bp.route("/api/cartera/liquidez")
+def api_liquidez():
+    global _liq_last_fail
+    snap = L.read_snapshot()
+    if not _liq_fresh(snap):
+        backing_off = time.time() - _liq_last_fail < RETRY_AFTER_S
+        if not backing_off and _liq_lock.acquire(blocking=False):
+            try:
+                # El PBoC sólo lo baja el timer diario: aquí, de disco y sin red.
+                snap = L.refresh(pboc_offline=True)
+            except Exception:               # frontera de red y disco: nunca tumbar la página
+                _liq_last_fail = time.time()
+                log.exception("no se pudo recalcular la foto de liquidez")
+                if snap is None:
+                    return jsonify({"error": "No pude calcular la liquidez ahora mismo; "
+                                    "lo reintento en unos minutos."}), 502
+                snap = {**snap, "stale": True}
+            finally:
+                _liq_lock.release()
+        elif snap is None:
+            return jsonify({"error": "Calculando la liquidez; vuelve a cargar en unos segundos."}), 503
         else:
             snap = {**snap, "stale": True}
     resp = jsonify(snap)
