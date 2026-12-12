@@ -44,7 +44,7 @@ from . import sources as S
 SNAPSHOT_PATH = os.path.join(S.DEFAULT_DIR, "liquidez.json")
 FRED_IDS_CORE = ["WALCL", "WTREGEN", "RRPONTSYD", "TOTBKCR", "WRESBAL", "ECBASSETSW",
             "JPNASSETS", "DEXUSEU", "DEXJPUS", "DEXCHUS", "DTWEXBGS", "SOFR", "IORB",
-            "CRDQCNAPABIS"]
+            "CRDQCNAPABIS", "DEXSZUS"]
 CORE = ("WALCL", "WTREGEN", "RRPONTSYD")
 # Cuentas Financieras de la Fed (Z.1): dinero líquido por sector, trimestral, en
 # millones de USD. FRED publica varias con ID corto, no con el código BOGZ1.
@@ -332,6 +332,7 @@ def collect(cache: S.Cache) -> tuple[dict, list[dict]]:
     jobs["STABLECOINS"] = lambda: S.stablecoins(cache)
     jobs["BIS_USD"] = lambda: S.bis_gli(S.BIS_USD_OUTSIDE_US, cache)
     jobs["MMF_TOTAL"] = lambda: S.ofr(S.OFR_MMF_TOTAL, cache)
+    jobs["SNB_ASSETS"] = lambda: S.snb_assets(cache)
     data, status = {}, []
 
     def one(item):

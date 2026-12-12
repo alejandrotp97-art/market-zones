@@ -82,3 +82,33 @@ def test_ofr_series_parses_dollars_to_billions():
 def test_ofr_rejects_bad_payload(text):
     with pytest.raises(S.SourceError):
         S.parse_ofr(text)
+
+
+SNB_CSV = ('﻿"CubeId";"snbbipo"\n"PublishingDate";"2026-11-30 09:00"\n\n"Date";"D0";"Value"\n'
+           '"2026-10";"T0";"923212.43364031"\n"2026-09";"T0";"945829.0389919"\n'
+           '"2026-09";"T1";"1.0"\n"2026-08";"T0";""\n"2026-02";"T0";"862431.6"\n')
+
+
+def test_snb_total_assets_are_month_ends_in_chf_millions_sorted():
+    assert S.parse_snb_csv(SNB_CSV) == [("2026-02-28", 862431.6), ("2026-09-30", 945829.0389919),
+                                        ("2026-10-31", 923212.43364031)]
+
+
+@pytest.mark.parametrize("text", ['{"code":"404","message":"Table snbbipo not found"}',
+                                  '"CubeId";"x"\n\n"Date";"D0";"Value"\n',
+                                  '"Date";"D1";"Value"\n"2026-10";"T0";"1"\n', "<html>blocked</html>"])
+def test_snb_rejects_error_pages_and_changed_layouts(text):
+    with pytest.raises(S.SourceError):
+        S.parse_snb_csv(text)
+
+
+def test_snb_goes_through_the_cache_and_asks_only_for_the_total(tmp_path):
+    seen = []
+
+    def getter(url):
+        seen.append(url)
+        return SNB_CSV
+
+    series, got = S.snb_assets(S.Cache(str(tmp_path), getter=getter))
+    assert series[-1] == ("2026-10-31", 923212.43364031) and got.stale is False
+    assert "snbbipo" in seen[0] and "dimSel=D0(T0)" in seen[0]

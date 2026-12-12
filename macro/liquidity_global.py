@@ -56,6 +56,11 @@ BANKS = [
      "confidence": "medium",
      "note": "Mensual y sin desestacionalizar (JPNASSETS): el cambio es el real a 3, 6 y "
              "12 meses entre fines de mes, con estacionalidad incluida."},
+    {"key": "snb", "country": "CH", "bank": "SNB", "currency": "CHF", "freq": "monthly",
+     "src": "SNB_ASSETS", "scale": 1e-3, "fx": "DEXSZUS", "fx_invert": True,
+     "confidence": "high",
+     "note": "Total del activo del SNB a fin de mes (portal de datos del SNB, cubo snbbipo). "
+             "Una parte son reservas en divisas: su valoración también mueve el balance."},
 ]
 
 

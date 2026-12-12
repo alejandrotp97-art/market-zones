@@ -97,6 +97,8 @@ def test_qty_plus_fx_equals_usd_for_every_bank_and_window():
     boj = month_labels(2026, 11, [6_000_000 + 5_000 * i for i in range(130)])
     g = glob(world(WALCL=walcl, ECBASSETSW=ecb, DEXUSEU=eur, DEXJPUS=jpy, JPNASSETS=boj))
     for b in g["banks"]:
+        if b["stale"]:                                   # SNB y PBoC no tienen datos en este mundo
+            continue
         for w in g["windows"]:
             c = b["chg"][w]
             assert c["usd_bn"] is not None
@@ -188,7 +190,7 @@ def test_a_stale_bank_is_listed_but_leaves_the_total():
     assert b["stale"] is True and b["age_days"] == 29
     assert b["assets_local"] == pytest.approx(6000.0)                   # el nivel se arrastra
     assert all(b["chg"][w]["state"] == "stale" and b["chg"][w]["usd_bn"] is None for w in g["windows"])
-    assert g["total"]["excluded_stale"] == ["ecb"] and g["total"]["coverage"] == ["fed", "boj"]
+    assert "ecb" in g["total"]["excluded_stale"] and g["total"]["coverage"] == ["fed", "boj"]
     assert g["total"]["value_bn"] == pytest.approx(7000.0 + 700_000.0 / 150.0)
 
 
@@ -297,3 +299,32 @@ def test_snapshot_is_json_serialisable_and_small():
     snap = L.compute(world(), NOW)
     text = json.dumps(snap["global"])
     assert len(text) < 400_000
+
+
+# --- SNB ----------------------------------------------------------------------------
+
+def snb_series(last_year, last_month, values):
+    out = []
+    n = len(values)
+    for i, v in enumerate(values):
+        idx = last_year * 12 + (last_month - 1) - (n - 1 - i)
+        out.append((G._month_end(f"{idx // 12:04d}-{idx % 12 + 1:02d}-01"), float(v)))
+    return out
+
+
+def test_snb_is_monthly_chf_millions_with_the_franc_rate_inverted():
+    snb = snb_series(2026, 10, [900_000 + 1_000 * i for i in range(130)])
+    d = world(SNB_ASSETS=snb, DEXSZUS=daily(dt.date(2015, 1, 1), dt.date(2026, 12, 11), 0.80))
+    b = bank(glob(d), "snb")
+    assert b["country"] == "CH" and b["currency"] == "CHF" and b["freq"] == "monthly"
+    assert b["as_of"] == "2026-10-31" and b["age_days"] == 42 and b["stale"] is False
+    assert b["assets_local"] == pytest.approx(1_029.0)                  # bn CHF
+    assert b["fx"] == pytest.approx(1 / 0.80) and b["assets_usd_bn"] == pytest.approx(1_029.0 / 0.80)
+    assert b["chg"]["13w"]["qty_bn"] == pytest.approx(3.0 / 0.80)       # +3.000 M CHF en 3 meses
+
+
+def test_snb_without_its_source_does_not_break_the_others():
+    g = glob(world())
+    b = bank(g, "snb")
+    assert b["stale"] is True and b["assets_usd_bn"] is None
+    assert "snb" in g["total"]["excluded_stale"] and g["total"]["coverage"] == ["fed", "ecb", "boj"]

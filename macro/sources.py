@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import csv
+import datetime as dt
 import io
 import json
 import os
@@ -259,3 +260,46 @@ def bis_gli(key: str, cache: Cache) -> tuple[Series, Fetched]:
 def ofr(mnemonic: str, cache: Cache) -> tuple[Series, Fetched]:
     got = cache.get(f"ofr-{mnemonic}", OFR_URL.format(mnemonic=mnemonic), parse_ofr)
     return parse_ofr(got.text), got
+
+
+# Balance de los bancos centrales para la liquidez global (macro/liquidity_global.py).
+# SNB: portal de datos del Banco Nacional Suizo, cubo `snbbipo` (balance), partida
+# D0=T0 (total del activo). CSV con `;`, un mes por fila (AAAA-MM), millones de
+# francos suizos al cierre del mes. Se publica a final del mes siguiente.
+SNB_URL = ("https://data.snb.ch/api/cube/snbbipo/data/csv/en"
+           "?fromDate=2005-01&dimSel=D0(T0)")
+
+
+def _month_end_iso(year: int, month: int) -> str:
+    nxt = (dt.date(year, month, 28) + dt.timedelta(days=4)).replace(day=1)
+    return (nxt - dt.timedelta(days=1)).isoformat()
+
+
+def parse_snb_csv(text: str) -> Series:
+    """Total del activo del SNB: [(fin de mes, millones de CHF)]."""
+    rows = csv.reader(io.StringIO(text.lstrip("\ufeff")), delimiter=";")
+    for row in rows:
+        if row and row[0] == "Date":
+            break
+    else:
+        raise SourceError("El SNB no devolvió un CSV del portal de datos")
+    if row[1:3] != ["D0", "Value"]:
+        raise SourceError("El SNB cambió las columnas del cubo de balance")
+    out = []
+    for row in rows:
+        if len(row) < 3 or row[1] != "T0" or row[2] in ("", "."):
+            continue
+        try:
+            year, month = (int(x) for x in row[0].split("-"))
+            out.append((_month_end_iso(year, month), float(row[2])))
+        except ValueError:
+            continue
+    if not out:
+        raise SourceError("El SNB devolvió el total del activo vacío")
+    out.sort()
+    return out
+
+
+def snb_assets(cache: Cache) -> tuple[Series, Fetched]:
+    got = cache.get("snb-assets", SNB_URL, parse_snb_csv)
+    return parse_snb_csv(got.text), got

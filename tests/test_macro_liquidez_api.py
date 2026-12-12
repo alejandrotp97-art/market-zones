@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import dashboard as D
 from macro import liquidity as L
+from macro import liquidity_global as G
 from macro import web as W
 
 
@@ -70,7 +71,7 @@ def test_el_endpoint_sirve_el_bloque_global(cliente):
     r = cliente.get("/api/cartera/liquidez")
     g = r.get_json()["global"]
     assert r.status_code == 200 and g["unit"] == "usd_bn" and g["windows"] == ["13w", "26w", "52w"]
-    assert [b["key"] for b in g["banks"]] == ["fed", "ecb", "boj"]
+    assert [b["key"] for b in g["banks"]] == [b["key"] for b in G.BANKS]
     assert set(g["total"]) == {"value_bn", "coverage", "excluded_stale", "chg", "history"}
     assert set(g["banks"][0]) >= {"key", "country", "bank", "currency", "freq", "as_of", "age_days", "stale",
                                   "confidence", "note", "assets_local", "assets_usd_bn", "fx", "fx_as_of",
