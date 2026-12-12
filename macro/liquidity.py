@@ -42,10 +42,10 @@ from . import liquidity_global as G
 from . import sources as S
 
 SNAPSHOT_PATH = os.path.join(S.DEFAULT_DIR, "liquidez.json")
-FRED_IDS_CORE = ["WALCL", "WTREGEN", "RRPONTSYD", "TOTBKCR", "WRESBAL", "ECBASSETSW",
+FRED_IDS_CORE = ["WALCL", "WDTGAL", "RRPONTSYD", "TOTBKCR", "WRESBAL", "ECBASSETSW",
             "JPNASSETS", "DEXUSEU", "DEXJPUS", "DEXCHUS", "DTWEXBGS", "SOFR", "IORB",
             "CRDQCNAPABIS", "DEXSZUS"]
-CORE = ("WALCL", "WTREGEN", "RRPONTSYD")
+CORE = ("WALCL", "WDTGAL", "RRPONTSYD")
 # Cuentas Financieras de la Fed (Z.1): dinero líquido por sector, trimestral, en
 # millones de USD. FRED publica varias con ID corto, no con el código BOGZ1.
 # (clave, nombre, depósitos y efectivo, participaciones en fondos monetarios)
@@ -117,7 +117,7 @@ def _net(data) -> tuple[list[str], list[float]]:
     grid = [d for d, _ in data["WALCL"]]
     out = []
     for d, walcl in data["WALCL"]:
-        tga = _asof(data["WTREGEN"], d)
+        tga = _asof(data["WDTGAL"], d)
         rrp = _asof(data["RRPONTSYD"], d)
         out.append(None if tga is None else (walcl - tga - (rrp or 0.0) * 1e3) / 1e3)
     keep = [(d, v) for d, v in zip(grid, out, strict=True) if v is not None]
@@ -147,7 +147,7 @@ def _actors(data, grid) -> list[dict]:
     add("fed", "Fed", "Compra activos (inyecta) o reduce su balance (drena)",
         _weekly_actor(data["WALCL"], grid, 1e-3))
     add("tesoro", "Tesoro (TGA)", "Gasta su saldo (inyecta) o lo llena con deuda e impuestos (drena)",
-        _weekly_actor(data["WTREGEN"], grid, 1e-3, -1.0))
+        _weekly_actor(data["WDTGAL"], grid, 1e-3, -1.0))
     add("rrp", "Repo inverso", "Los fondos monetarios lo vacían (inyecta) o aparcan dinero (drena)",
         _weekly_actor(data["RRPONTSYD"], grid, 1.0, -1.0))
     if has("TOTBKCR"):

@@ -318,7 +318,8 @@ zonas. Tres pruebas fijadas de antemano (`research/liquidity/gate.md`,
 mismo Blueprint que el ciclo (`macro/web.py`).
 
 * **Liquidez neta** = balance de la Fed (`WALCL`) − cuenta del Tesoro
-  (`WTREGEN`) − repo inverso (`RRPONTSYD`), en miles de millones de USD.
+  (`WDTGAL`, nivel del miércoles como `WALCL`; antes `WTREGEN`, media semanal) −
+  repo inverso (`RRPONTSYD`), en miles de millones de USD.
 * **Actores**, cambio a 4 y 13 semanas; positivo = inyecta, negativo = drena:
   Fed, Tesoro, repo inverso, bancos (`TOTBKCR`), BCE y BoJ (a tipo de cambio
   de HOY, para medir al banco y no a la divisa), China (M2), stablecoins y el

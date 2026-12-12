@@ -37,7 +37,7 @@ def world(**over):
     start = dt.date(2015, 1, 1)
     d = {
         "WALCL": weekly_to(LAST_WED, [7_000_000] * 600),
-        "WTREGEN": weekly_to(LAST_WED, [800_000] * 600),
+        "WDTGAL": weekly_to(LAST_WED, [800_000] * 600),
         "RRPONTSYD": weekly_to(LAST_WED, [100.0] * 600),
         "ECBASSETSW": weekly_to(dt.date(2026, 12, 4), [6_000_000] * 600),      # viernes
         "JPNASSETS": month_labels(2026, 11, [7_000_000] * 130),

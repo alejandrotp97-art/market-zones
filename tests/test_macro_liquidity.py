@@ -26,7 +26,7 @@ def base_data(n=80):
     daily = [((dt.date(2025, 1, 1) + dt.timedelta(days=i)).isoformat(), 1.0) for i in range(n * 7)]
     return {
         "WALCL": weekly(w, [7_000_000] * n),          # USD millions
-        "WTREGEN": weekly(w, [800_000] * n),          # USD millions
+        "WDTGAL": weekly(w, [800_000] * n),          # USD millions
         "RRPONTSYD": weekly(w, [100.0] * n),          # USD billions
         "TOTBKCR": weekly(w, [20_000.0] * n),         # USD billions
         "WRESBAL": weekly(w, [3_000_000] * n),
@@ -58,7 +58,7 @@ def test_net_liquidity_is_fed_minus_tga_minus_rrp_in_usd_billions():
 
 def test_treasury_filling_its_account_drains_and_fed_buying_injects():
     d = base_data()
-    d["WTREGEN"][-1] = (d["WTREGEN"][-1][0], 900_000)        # TGA +100 bn
+    d["WDTGAL"][-1] = (d["WDTGAL"][-1][0], 900_000)        # TGA +100 bn
     d["WALCL"][-1] = (d["WALCL"][-1][0], 7_040_000)          # Fed +40 bn
     d["RRPONTSYD"][-1] = (d["RRPONTSYD"][-1][0], 70.0)       # RRP -30 bn -> injects
     snap = L.compute(d)
