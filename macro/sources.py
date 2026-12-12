@@ -25,6 +25,7 @@ import os
 import re
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -60,13 +61,23 @@ def atomic_write_text(path: str, text: str) -> None:
         raise
 
 
-def http_get(url: str, timeout: float = 30) -> str:
+MAX_BYTES = 8 * 1024 * 1024          # tope de lectura por respuesta
+
+
+def http_get(url: str, timeout: float = 30, gb18030: bool = False) -> str:
+    """GET de texto. `gb18030=True` (sólo los fetchers del PBoC) admite páginas en
+    GB2312; el resto de fuentes siguen fallando con un cuerpo que no sea UTF-8,
+    y `Cache` sirve entonces la copia de disco."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read()
+        raw = r.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise SourceError(f"respuesta de más de {MAX_BYTES // (1024 * 1024)} MB")
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
+        if not gb18030:
+            raise
         # Las tablas del Banco Popular de China vienen en GB2312; las etiquetas en
         # inglés y las cifras son ASCII, así que basta con no romper por el resto.
         return raw.decode("gb18030", errors="replace")
@@ -133,8 +144,14 @@ class Cache:
         except (OSError, ValueError, KeyError):
             return None
 
-    def get(self, key: str, url: str, validate: Callable[[str], object]) -> Fetched:
+    def get(self, key: str, url: str, validate: Callable[[str], object],
+            offline: bool = False) -> Fetched:
+        """`offline=True`: sólo disco, de cualquier edad y sin tocar la red."""
         cached = self._read(key)
+        if offline:
+            if cached is None:
+                raise SourceError(f"{key}: sin copia en disco")
+            return cached
         if cached and self.now() - cached.fetched_at < self.ttl:
             return cached
         try:
@@ -319,10 +336,16 @@ def snb_assets(cache: Cache) -> tuple[Series, Fetched]:
 # .htm de la tabla del año (una columna por mes, «AAAA.MM»). El .htm cambia de
 # dirección en cada publicación, así que se descubre cada vez por los enlaces.
 # Unidad: cientos de millones de yuanes. Se publica hacia el día 13 del mes siguiente.
-PBOC_ROOT = "https://www.pbc.gov.cn"
+PBOC_HOST = "www.pbc.gov.cn"
+PBOC_ROOT = "https://" + PBOC_HOST
 PBOC_STATS_URL = PBOC_ROOT + "/diaochatongjisi/116219/index.html"
 PBOC_YEARS = 11                  # el año en curso y diez atrás: diez años de historia
 PBOC_OLD_TTL = 30 * 24 * 3600    # un año cerrado ya no cambia
+PBOC_REQUEST_TIMEOUT = 10        # s por petición
+PBOC_DEADLINE = 120              # s para toda la cadena de descarga
+# Cada tabla de la página «Money and Banking» abre con su etiqueta: es el límite del
+# área de búsqueda del enlace de una tabla.
+PBOC_LABEL = re.compile(r'class="titp20"', re.I)
 
 
 def _anchors(text: str):
@@ -348,14 +371,30 @@ def parse_pboc_money_link(text: str) -> str:
 
 
 def parse_pboc_balance_link(text: str) -> str:
-    """Money and Banking Statistics → ruta del .htm de «Balance Sheet of Monetary Authority»."""
+    """Money and Banking Statistics → ruta del .htm de «Balance Sheet of Monetary Authority».
+
+    Sólo vale el primer .htm que aparece ANTES de la etiqueta de la tabla siguiente:
+    si el balance no tiene enlace, no se toma el de otra tabla."""
     i = text.find("Balance Sheet of Monetary Authority")
     if i < 0:
         raise SourceError("El PBoC no lista el balance de la autoridad monetaria")
-    m = re.search(r'href="([^"]+\.htm)"', text[i:i + 1500], re.I)
+    rest = text[i + len("Balance Sheet of Monetary Authority"):]
+    nxt = PBOC_LABEL.search(rest)
+    if nxt:
+        rest = rest[:nxt.start()]
+    m = re.search(r'href="([^"]+\.htm)"', rest, re.I)
     if not m:
         raise SourceError("El PBoC no enlaza la tabla .htm del balance")
     return m.group(1)
+
+
+def pboc_url(base: str, href: str) -> str:
+    """URL absoluta de un enlace raspado; sólo https://www.pbc.gov.cn."""
+    url = urllib.parse.urljoin(base, href.strip())
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" or u.netloc != PBOC_HOST:
+        raise SourceError("El PBoC enlazó fuera de www.pbc.gov.cn")
+    return url
 
 
 def parse_pboc_balance(text: str) -> Series:
@@ -386,32 +425,61 @@ def parse_pboc_balance(text: str) -> Series:
     return out
 
 
-def pboc_assets(cache: Cache) -> tuple[Series, Fetched]:
-    """Total del activo de la autoridad monetaria china, mensual, de ~10 años."""
-    old = Cache(cache.dir, ttl=PBOC_OLD_TTL, getter=cache.getter, now=cache.now)
-    got = [cache.get("pboc-stats-index", PBOC_STATS_URL, parse_pboc_years)]
+def pboc_assets(cache: Cache, offline: bool = False,
+                deadline_s: float = PBOC_DEADLINE) -> tuple[Series, Fetched]:
+    """Total del activo de la autoridad monetaria china, mensual, de ~10 años.
+
+    `offline=True` (camino web): sólo la copia de disco, sin red. Si no hay copia,
+    SourceError. Online (timer): 10 s por petición y `deadline_s` para toda la cadena;
+    pasado el plazo se sirve lo que haya en disco y, si no hay, falla."""
+    getter, now = cache.getter, cache.now
+    if getter is http_get:
+        def getter(url):
+            return http_get(url, timeout=PBOC_REQUEST_TIMEOUT, gb18030=True)
+    t_end = time.monotonic() + deadline_s
+    inner = getter
+
+    def limited(url):
+        if time.monotonic() > t_end:
+            raise SourceError("plazo agotado descargando el PBoC")
+        return inner(url)
+
+    live = Cache(cache.dir, ttl=cache.ttl, getter=limited, now=now)
+    old = Cache(cache.dir, ttl=PBOC_OLD_TTL, getter=limited, now=now)
+
+    def fetch(c, key, url, validate):
+        got = c.get(key, url, validate, offline=offline)
+        if offline:
+            got.stale = False        # leer sólo disco es el diseño, no un fallo de red
+        return got
+
+    got = [fetch(live, "pboc-stats-index", PBOC_STATS_URL, parse_pboc_years)]
     years = parse_pboc_years(got[0].text)
     latest = max(years)
     merged: dict[str, float] = {}
+    recent_ok = False
     for year in sorted(years, reverse=True):
         if year <= latest - PBOC_YEARS:
             continue
-        c = cache if year >= latest - 1 else old
+        recent = year >= latest - 1
+        c = live if recent else old
         try:
-            page = c.get(f"pboc-year-{year}", PBOC_ROOT + years[year], parse_pboc_money_link)
-            money = c.get(f"pboc-money-{year}", PBOC_ROOT + parse_pboc_money_link(page.text),
-                          parse_pboc_balance_link)
-            table = c.get(f"pboc-balance-{year}", PBOC_ROOT + parse_pboc_balance_link(money.text),
-                          parse_pboc_balance)
+            page_url = pboc_url(PBOC_STATS_URL, years[year])
+            page = fetch(c, f"pboc-year-{year}", page_url, parse_pboc_money_link)
+            money_url = pboc_url(page_url, parse_pboc_money_link(page.text))
+            money = fetch(c, f"pboc-money-{year}", money_url, parse_pboc_balance_link)
+            table_url = pboc_url(money_url, parse_pboc_balance_link(money.text))
+            table = fetch(c, f"pboc-balance-{year}", table_url, parse_pboc_balance)
             series = parse_pboc_balance(table.text)
         except SourceError:
-            if year >= latest - 1:
-                raise                    # sin el año en curso y el anterior no hay ventana de 52 semanas
-            continue                     # un año viejo que falta sólo acorta el historial
+            continue                     # un año que falta sólo acorta el historial
+        recent_ok = recent_ok or recent
         got += [page, money, table]
         for d, v in series:
             merged.setdefault(d, v)
-    if not merged:
-        raise SourceError("El PBoC no devolvió ningún balance")
+    if not recent_ok:
+        # Ni el año en curso ni el anterior: sin ellos no hay ventana de 52 semanas.
+        # (Que falte sólo el año nuevo, en enero, es normal; la caducidad ya vigila.)
+        raise SourceError("El PBoC no devolvió el balance del año en curso ni del anterior")
     return sorted(merged.items()), Fetched(
         got[0].text, min(g.fetched_at for g in got), any(g.stale for g in got))

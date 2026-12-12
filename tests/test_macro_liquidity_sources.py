@@ -208,13 +208,25 @@ def test_pboc_assets_walks_the_year_pages_and_merges_ten_years_of_months(tmp_pat
     assert not any("y15" in u for u in seen)
 
 
-def test_pboc_assets_survive_a_missing_old_year_but_not_a_missing_recent_one(tmp_path):
+def test_pboc_assets_survive_a_missing_old_year(tmp_path):
     getter, _ = pboc_site(failing=("y16",))
     series, _ = S.pboc_assets(S.Cache(str(tmp_path / "a"), getter=getter))
     assert series[0][0] == "2025-01-31"
-    getter, _ = pboc_site(failing=("y25",))
+
+
+def test_pboc_year_rollover_does_not_raise_when_the_newest_year_has_no_table_yet(tmp_path):
+    getter, _ = pboc_site(failing=("y26",))              # enero: el año nuevo aún no tiene tabla
+    series, _ = S.pboc_assets(S.Cache(str(tmp_path / "a"), getter=getter))
+    assert series[-1] == ("2025-12-31", pytest.approx(2025.0 + 1.2))
+    getter, _ = pboc_site(failing=("y25",))              # falta el anterior pero el actual está
+    series, _ = S.pboc_assets(S.Cache(str(tmp_path / "b"), getter=getter))
+    assert series[-1] == ("2026-03-31", 102.0)
+
+
+def test_pboc_assets_raise_only_when_neither_of_the_two_newest_years_parses(tmp_path):
+    getter, _ = pboc_site(failing=("y26", "y25"))
     with pytest.raises(S.SourceError):
-        S.pboc_assets(S.Cache(str(tmp_path / "b"), getter=getter))
+        S.pboc_assets(S.Cache(str(tmp_path), getter=getter))
 
 
 def test_pboc_assets_serve_the_disk_copy_when_the_site_falls(tmp_path):
@@ -228,13 +240,91 @@ def test_pboc_assets_serve_the_disk_copy_when_the_site_falls(tmp_path):
     assert got.stale is True and series[-1] == ("2026-03-31", 102.0)
 
 
-def test_http_get_decodes_gb2312_tables_without_breaking(monkeypatch):
-    class Resp:
-        def __init__(self, raw):
-            self.raw = raw
+def test_scraped_links_are_resolved_with_urljoin_and_must_stay_on_the_official_https_host():
+    base = S.PBOC_ROOT + "/diaochatongjisi/116219/116319/2026ntjsj/index.html"
+    assert S.pboc_url(base, "/a/b.htm") == "https://www.pbc.gov.cn/a/b.htm"
+    assert S.pboc_url(base, "../x/t.htm") == "https://www.pbc.gov.cn/diaochatongjisi/116219/116319/x/t.htm"
+    assert S.pboc_url(base, "t.htm") == "https://www.pbc.gov.cn/diaochatongjisi/116219/116319/2026ntjsj/t.htm"
+    assert S.pboc_url(base, "https://www.pbc.gov.cn/z.htm") == "https://www.pbc.gov.cn/z.htm"
+    for bad in ("http://www.pbc.gov.cn/z.htm", "https://evil.example/z.htm", "//evil.example/z.htm",
+                "https://www.pbc.gov.cn.evil.example/z.htm", "https://user@www.pbc.gov.cn@evil.example/z.htm",
+                "https://www.pbc.gov.cn:8443/z.htm", "ftp://www.pbc.gov.cn/z.htm", "javascript:alert(1)"):
+        with pytest.raises(S.SourceError):
+            S.pboc_url(base, bad)
 
-        def read(self):
-            return self.raw
+
+def test_a_year_page_linking_off_site_never_gets_requested(tmp_path):
+    getter, seen = pboc_site()
+    pages = {"https://www.pbc.gov.cn/diaochatongjisi/116219/116319/2026ntjsj/index.html":
+             '<a href="https://evil.example/hbtjgl/index.html">货币统计概览 Money and Banking Statistics</a>'}
+
+    def hostile(url):
+        if url in pages:
+            seen.append(url)
+            return pages[url]
+        return getter(url)
+
+    series, _ = S.pboc_assets(S.Cache(str(tmp_path), getter=hostile))
+    assert not any("evil" in u for u in seen)
+    assert series[-1][0] == "2025-12-31"                  # 2026 se descartó; 2025 sigue
+
+
+def test_the_balance_link_is_the_first_htm_before_the_next_table_label():
+    page = ('<div class="titp20">货币当局资产负债表<br>Balance Sheet of Monetary Authority</div>'
+            '<td>sin enlace aquí</td>'
+            '<div class="titp20">其他存款性公司<br>Balance Sheet of Other Depository Corporations</div>'
+            '<td><a href="/other.htm">htm</a></td>')
+    with pytest.raises(S.SourceError):
+        S.parse_pboc_balance_link(page)
+    page = page.replace("<td>sin enlace aquí</td>", '<td><a href="/mine.htm">htm</a></td>')
+    assert S.parse_pboc_balance_link(page) == "/mine.htm"
+    far = ('<div class="titp20">Balance Sheet of Monetary Authority</div>' + " " * 3000
+           + '<a href="/far.htm">htm</a>')
+    assert S.parse_pboc_balance_link(far) == "/far.htm"          # sin ventana fija de caracteres
+
+
+def test_pboc_offline_reads_only_the_disk_and_never_the_network(tmp_path):
+    getter, _ = pboc_site()
+    S.pboc_assets(S.Cache(str(tmp_path), getter=getter))          # el timer deja las copias
+    t = [10 ** 9]                                                 # todo caducado: da igual
+    seen = []
+
+    def red(url):
+        seen.append(url)
+        raise AssertionError("red")
+
+    series, got = S.pboc_assets(S.Cache(str(tmp_path), getter=red, now=lambda: t[0]), offline=True)
+    assert seen == [] and series[-1] == ("2026-03-31", 102.0) and got.stale is False
+
+
+def test_pboc_offline_without_a_disk_copy_fails_cleanly(tmp_path):
+    seen = []
+    with pytest.raises(S.SourceError):
+        S.pboc_assets(S.Cache(str(tmp_path), getter=lambda u: seen.append(u)), offline=True)
+    assert seen == []
+
+
+def test_pboc_chain_has_an_overall_deadline(tmp_path, monkeypatch):
+    getter, seen = pboc_site()
+    clock = [0.0]
+    monkeypatch.setattr(S.time, "monotonic", lambda: clock[0])
+
+    def slow(url):
+        clock[0] += 50.0                                          # cada petición tarda 50 s
+        return getter(url)
+
+    with pytest.raises(S.SourceError):                            # 120 s: no alcanza para los años recientes
+        S.pboc_assets(S.Cache(str(tmp_path), getter=slow), deadline_s=120)
+    assert len(seen) <= 4
+
+
+def test_pboc_default_fetcher_uses_a_10s_timeout_and_gb18030(tmp_path, monkeypatch):
+    timeouts = []
+    raw = "<html>总资产 blocked</html>".encode("gb2312")
+
+    class Resp:
+        def read(self, n=-1):
+            return raw
 
         def __enter__(self):
             return self
@@ -242,8 +332,56 @@ def test_http_get_decodes_gb2312_tables_without_breaking(monkeypatch):
         def __exit__(self, *a):
             return False
 
+    def urlopen(req, timeout):
+        timeouts.append(timeout)
+        return Resp()
+
+    monkeypatch.setattr(S.urllib.request, "urlopen", urlopen)
+    with pytest.raises(S.SourceError):                            # el índice no es el esperado, pero se decodificó
+        S.pboc_assets(S.Cache(str(tmp_path)))
+    assert timeouts == [S.PBOC_REQUEST_TIMEOUT] and S.PBOC_REQUEST_TIMEOUT == 10
+
+
+class Resp:
+    def __init__(self, raw):
+        self.raw = raw
+
+    def read(self, n=-1):
+        return self.raw if n < 0 else self.raw[:n]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_http_get_gb18030_is_opt_in(monkeypatch):
     raw = "总资产 Total Assets 493189.91".encode("gb2312")
     monkeypatch.setattr(S.urllib.request, "urlopen", lambda req, timeout: Resp(raw))
-    assert S.http_get("http://x").endswith("Total Assets 493189.91") and "总资产" in S.http_get("http://x")
+    text = S.http_get("http://x", gb18030=True)
+    assert text.endswith("Total Assets 493189.91") and "总资产" in text
+    with pytest.raises(UnicodeDecodeError):                       # otras fuentes: no se traga bytes basura
+        S.http_get("http://x")
     monkeypatch.setattr(S.urllib.request, "urlopen", lambda req, timeout: Resp("ñ".encode()))
-    assert S.http_get("http://x") == "ñ"
+    assert S.http_get("http://x") == "ñ" and S.http_get("http://x", gb18030=True) == "ñ"
+
+
+def test_a_non_utf8_body_from_another_source_serves_the_disk_copy(tmp_path, monkeypatch):
+    t = [0.0]
+    cache = S.Cache(str(tmp_path), ttl=10, now=lambda: t[0])
+    monkeypatch.setattr(S.urllib.request, "urlopen", lambda req, timeout: Resp(b"ok"))
+    assert cache.get("k", "http://x", lambda x: x).text == "ok"
+    t[0] = 100.0
+    monkeypatch.setattr(S.urllib.request, "urlopen", lambda req, timeout: Resp(b"\xff\xfe\xfa"))
+    got = cache.get("k", "http://x", lambda x: x)
+    assert got.stale is True and got.text == "ok"
+
+
+def test_http_get_caps_the_response_size(monkeypatch):
+    monkeypatch.setattr(S.urllib.request, "urlopen",
+                        lambda req, timeout: Resp(b"a" * (S.MAX_BYTES + 1)))
+    with pytest.raises(S.SourceError):
+        S.http_get("http://x")
+    monkeypatch.setattr(S.urllib.request, "urlopen", lambda req, timeout: Resp(b"a" * S.MAX_BYTES))
+    assert len(S.http_get("http://x")) == S.MAX_BYTES
